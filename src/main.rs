@@ -1,0 +1,815 @@
+#![windows_subsystem = "windows"]
+
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use tao::dpi::{LogicalPosition, LogicalSize, PhysicalPosition};
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows};
+use tao::window::{Icon, WindowBuilder};
+use windows_sys::Win32::Globalization::{LCMapStringEx, LCMAP_FULLWIDTH, LCMAP_LOWERCASE};
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use wry::http::{Request, Response};
+use wry::{WebContext, WebViewBuilder};
+
+const INDEX_HTML: &str = include_str!("../ui/index.html");
+const APP_JS: &str = include_str!("../ui/app.js");
+const DLG_JS: &str = include_str!("../ui/dlg.js");
+const SETTINGS_HTML: &str = include_str!("../ui/settings.html");
+const MANUAL_HTML: &str = include_str!("../ui/manual.html");
+const MAX_FILES: usize = 2000;
+const COMPACT_WIDTH: f64 = 340.0;
+const DRAG_ICON: &[u8] = include_bytes!("../assets/drag.png");
+const GS_URL: &str = "https://ghostscript.com/releases/gsdnld.html";
+
+struct Entry {
+    tag: String,
+    name: String,
+    norm: String,
+    path: String,
+    color: usize,
+    file: Option<(u64, u64)>,
+}
+
+#[derive(Clone)]
+struct Root {
+    name: String,
+    path: String,
+    kind: String,
+    enabled: bool,
+}
+
+enum UserEvent {
+    Js(String),
+    Title(String),
+    Wide(bool),
+    Drag(String),
+    DlgJs(String),
+    DlgTitle(String),
+    OpenDlg(String),
+    CloseDlg,
+}
+
+struct Shared {
+    entries: Mutex<Option<Vec<Entry>>>,
+    find_seq: AtomicU64,
+    roots: Mutex<Vec<Root>>,
+    lang: Mutex<String>,
+}
+
+fn w(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+fn normalize(s: &str) -> String {
+    let s = s.replace('㈱', "");
+    let src = w(&s);
+    let flags = LCMAP_FULLWIDTH | LCMAP_LOWERCASE;
+    unsafe {
+        let n = LCMapStringEx(null(), flags, src.as_ptr(), -1, null_mut(), 0, null(), null(), 0);
+        if n <= 0 {
+            return s;
+        }
+        let mut dst = vec![0u16; n as usize];
+        LCMapStringEx(null(), flags, src.as_ptr(), -1, dst.as_mut_ptr(), n, null(), null(), 0);
+        String::from_utf16_lossy(&dst[..(n as usize - 1)])
+    }
+}
+
+fn tokens(q: &str) -> Vec<String> {
+    normalize(q).split_whitespace().map(String::from).collect()
+}
+
+fn default_roots() -> Vec<Root> {
+    vec![
+        Root { name: "GDrive".into(), path: r"G:\共有ドライブ".into(), kind: "group".into(), enabled: true },
+        Root { name: "Dropbox".into(), path: r"\\old\OLD".into(), kind: "direct".into(), enabled: true },
+    ]
+}
+
+fn settings_file() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("plan-search").join("settings.json"))
+}
+
+fn roots_from_json(v: &Value) -> Vec<Root> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| {
+                    let path = x["path"].as_str()?.trim().to_string();
+                    if path.is_empty() {
+                        return None;
+                    }
+                    let name = x["name"].as_str().unwrap_or("").trim();
+                    let name = if name.is_empty() {
+                        Path::new(&path).file_name().map_or(path.clone(), |n| n.to_string_lossy().into_owned())
+                    } else {
+                        name.to_string()
+                    };
+                    let kind = if x["kind"].as_str() == Some("group") { "group" } else { "direct" };
+                    Some(Root { name, path, kind: kind.into(), enabled: x["enabled"].as_bool().unwrap_or(true) })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn roots_to_json(roots: &[Root]) -> Value {
+    Value::Array(
+        roots
+            .iter()
+            .map(|r| json!({"name": r.name, "path": r.path, "kind": r.kind, "enabled": r.enabled, "exists": Path::new(&r.path).is_dir()}))
+            .collect(),
+    )
+}
+
+fn load_settings() -> (Vec<Root>, String) {
+    let v = settings_file()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    match v {
+        Some(v) => (roots_from_json(&v["roots"]), v["lang"].as_str().unwrap_or("").to_string()),
+        None => (default_roots(), String::new()),
+    }
+}
+
+fn save_settings(roots: &[Root], lang: &str) {
+    if let Some(f) = settings_file() {
+        if let Some(dir) = f.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(f, json!({"roots": roots_to_json(roots), "lang": lang}).to_string());
+    }
+}
+
+fn subdirs(path: &Path) -> Vec<PathBuf> {
+    match std::fs::read_dir(path) {
+        Ok(rd) => rd.flatten().filter(|e| e.path().is_dir()).map(|e| e.path()).collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn scan(roots: &[Root]) -> Vec<Entry> {
+    let mut out = Vec::new();
+    for (i, r) in roots.iter().enumerate().filter(|(_, r)| r.enabled) {
+        let top = subdirs(Path::new(&r.path));
+        let mut dirs: Vec<PathBuf> = if r.kind == "group" {
+            top.into_iter()
+                .filter(|g| g.file_name().map_or(false, |n| n.to_string_lossy().contains(['～', '〜', '~'])))
+                .flat_map(|g| subdirs(&g))
+                .collect()
+        } else {
+            top
+        };
+        dirs.insert(0, PathBuf::from(&r.path));
+        let level: Vec<PathBuf> = if r.kind == "group" {
+            subdirs(Path::new(&r.path))
+                .into_iter()
+                .filter(|g| g.file_name().map_or(false, |n| n.to_string_lossy().contains(['～', '〜', '~'])))
+                .collect()
+        } else {
+            vec![PathBuf::from(&r.path)]
+        };
+        for dir in level {
+            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            for e in rd.flatten() {
+                if !e.file_type().map_or(false, |t| t.is_file()) {
+                    continue;
+                }
+                let name = e.file_name().to_string_lossy().into_owned();
+                let md = e.metadata().ok();
+                let size = md.as_ref().map_or(0, |m| m.len());
+                let mtime = md
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_secs());
+                out.push(Entry {
+                    tag: r.name.clone(),
+                    norm: normalize(&name),
+                    name,
+                    path: e.path().to_string_lossy().into_owned(),
+                    color: i % 6,
+                    file: Some((size, mtime)),
+                });
+            }
+        }
+        for p in dirs {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| r.name.clone());
+            out.push(Entry {
+                tag: r.name.clone(),
+                norm: normalize(&name),
+                name,
+                path: p.to_string_lossy().into_owned(),
+                color: i % 6,
+                file: None,
+            });
+        }
+    }
+    out.sort_by(|a, b| (a.color, &a.name).cmp(&(b.color, &b.name)));
+    out
+}
+
+fn start_scan(sh: &Arc<Shared>, proxy: &EventLoopProxy<UserEvent>) {
+    *sh.entries.lock().unwrap() = None;
+    js(proxy, json!({"t": "loading"}));
+    let (sh, proxy) = (sh.clone(), proxy.clone());
+    std::thread::spawn(move || {
+        let roots = sh.roots.lock().unwrap().clone();
+        let es = scan(&roots);
+        let n = es.len();
+        *sh.entries.lock().unwrap() = Some(es);
+        js(&proxy, json!({"t": "ready", "n": n}));
+    });
+}
+
+fn allowed(sh: &Shared, path: &str) -> bool {
+    let Ok(p) = std::fs::canonicalize(path) else { return false };
+    sh.roots
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.enabled)
+        .any(|r| std::fs::canonicalize(&r.path).map_or(false, |r| p.starts_with(r)))
+}
+
+fn shell_open(path: &str) {
+    unsafe {
+        ShellExecuteW(null_mut(), w("open").as_ptr(), w(path).as_ptr(), null(), null(), SW_SHOWNORMAL as i32);
+    }
+}
+
+fn create_shortcut() -> bool {
+    use std::os::windows::process::CommandExt;
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let script = "$d=[Environment]::GetFolderPath('Desktop');\
+        $s=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $d 'File Search.lnk'));\
+        $s.TargetPath=$env:FS_EXE;$s.WorkingDirectory=Split-Path $env:FS_EXE;$s.IconLocation=$env:FS_EXE+',0';$s.Save()";
+    std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("FS_EXE", exe)
+        .creation_flags(0x0800_0000)
+        .status()
+        .map_or(false, |s| s.success())
+}
+
+fn reply(proxy: &EventLoopProxy<UserEvent>, dlg: bool, v: Value) {
+    let s = format!("window.recv({})", v);
+    let _ = proxy.send_event(if dlg { UserEvent::DlgJs(s) } else { UserEvent::Js(s) });
+}
+
+fn js(proxy: &EventLoopProxy<UserEvent>, v: Value) {
+    let _ = proxy.send_event(UserEvent::Js(format!("window.recv({})", v)));
+}
+
+fn find_files(sh: Arc<Shared>, proxy: EventLoopProxy<UserEvent>, seq: u64, dir: String, q: String) {
+    let toks = tokens(&q);
+    let root = PathBuf::from(&dir);
+    let mut stack = vec![root.clone()];
+    let mut batch: Vec<Value> = Vec::new();
+    let mut total = 0usize;
+    let mut last = Instant::now();
+    let mut capped = false;
+    'walk: while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            if sh.find_seq.load(Ordering::Relaxed) != seq {
+                return;
+            }
+            let p = e.path();
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() {
+                stack.push(p);
+            } else if ft.is_file() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let norm = normalize(&name);
+                if toks.iter().all(|t| norm.contains(t.as_str())) {
+                    let md = e.metadata().ok();
+                    let size = md.as_ref().map_or(0, |m| m.len());
+                    let mtime = md
+                        .and_then(|m| m.modified().ok())
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_secs());
+                    let r = p.strip_prefix(&root).unwrap_or(&p).to_string_lossy().into_owned();
+                    batch.push(json!({"p": p.to_string_lossy(), "r": r, "s": size, "m": mtime}));
+                    total += 1;
+                    if total >= MAX_FILES {
+                        capped = true;
+                        break 'walk;
+                    }
+                }
+            }
+            if !batch.is_empty() && last.elapsed() > Duration::from_millis(250) {
+                js(&proxy, json!({"t": "files", "seq": seq, "items": std::mem::take(&mut batch)}));
+                last = Instant::now();
+            }
+        }
+    }
+    if !batch.is_empty() {
+        js(&proxy, json!({"t": "files", "seq": seq, "items": batch}));
+    }
+    js(&proxy, json!({"t": "filesDone", "seq": seq, "capped": capped}));
+}
+
+fn handle_ipc(sh: &Arc<Shared>, proxy: &EventLoopProxy<UserEvent>, dlg: bool, body: &str) {
+    let Ok(m) = serde_json::from_str::<Value>(body) else { return };
+    let s = |k: &str| m[k].as_str().unwrap_or("").to_string();
+    match m["cmd"].as_str().unwrap_or("") {
+        "search" => {
+            let toks = tokens(&s("q"));
+            let guard = sh.entries.lock().unwrap();
+            let items: Vec<Value> = match (&*guard, toks.is_empty()) {
+                (Some(es), false) => es
+                    .iter()
+                    .filter(|e| toks.iter().all(|t| e.norm.contains(t.as_str())))
+                    .map(|e| json!({"tag": e.tag, "name": e.name, "path": e.path, "c": e.color, "file": e.file.map(|(s, m)| json!([s, m]))}))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            js(proxy, json!({"t": "folders", "items": items}));
+        }
+        "open" => {
+            let p = s("path");
+            if allowed(&sh, &p) {
+                shell_open(&p);
+            }
+        }
+        "openfile" => {
+            let p = s("path");
+            if allowed(&sh, &p) {
+                shell_open(&p);
+            }
+        }
+        "find" => {
+            let (dir, q) = (s("dir"), s("q"));
+            let seq = m["seq"].as_u64().unwrap_or(0);
+            sh.find_seq.store(seq, Ordering::Relaxed);
+            if allowed(&sh, &dir) {
+                let (sh, proxy) = (sh.clone(), proxy.clone());
+                std::thread::spawn(move || find_files(sh, proxy, seq, dir, q));
+            }
+        }
+        "hello" => {
+            reply(proxy, dlg, json!({"t": "init", "lang": sh.lang.lock().unwrap().clone()}));
+            if !dlg {
+                if let Some(es) = &*sh.entries.lock().unwrap() {
+                    js(proxy, json!({"t": "ready", "n": es.len()}));
+                }
+            }
+        }
+        "cancel" => sh.find_seq.store(u64::MAX, Ordering::Relaxed),
+        "getSettings" => {
+            let roots = sh.roots.lock().unwrap().clone();
+            reply(proxy, dlg, json!({"t": "settings", "roots": roots_to_json(&roots), "version": env!("CARGO_PKG_VERSION")}));
+        }
+        "defaults" => {
+            reply(proxy, dlg, json!({"t": "settings", "roots": roots_to_json(&default_roots()), "version": env!("CARGO_PKG_VERSION")}));
+        }
+        "saveSettings" => {
+            let roots = roots_from_json(&m["roots"]);
+            let lang = s("lang");
+            save_settings(&roots, &lang);
+            *sh.lang.lock().unwrap() = lang.clone();
+            *sh.roots.lock().unwrap() = roots;
+            js(proxy, json!({"t": "applied", "lang": lang}));
+            start_scan(sh, proxy);
+            let _ = proxy.send_event(UserEvent::CloseDlg);
+        }
+        "shortcut" => {
+            let proxy = proxy.clone();
+            std::thread::spawn(move || {
+                let ok = create_shortcut();
+                reply(&proxy, dlg, json!({"t": "shortcut", "ok": ok}));
+            });
+        }
+        "gsurl" => shell_open(GS_URL),
+        "reveal" => {
+            let p = s("path");
+            if allowed(sh, &p) {
+                use std::os::windows::process::CommandExt;
+                let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", p)).spawn();
+            }
+        }
+        "clip" => {
+            let p = s("path");
+            if allowed(sh, &p) {
+                std::thread::spawn(move || {
+                    use std::os::windows::process::CommandExt;
+                    let _ = std::process::Command::new("powershell.exe")
+                        .args(["-NoProfile", "-NonInteractive", "-Command", "Set-Clipboard -LiteralPath $env:FS_PATH"])
+                        .env("FS_PATH", p)
+                        .creation_flags(0x0800_0000)
+                        .status();
+                });
+            }
+        }
+        "cliptext" => {
+            let text = s("text");
+            std::thread::spawn(move || {
+                use std::os::windows::process::CommandExt;
+                let _ = std::process::Command::new("powershell.exe")
+                    .args(["-NoProfile", "-NonInteractive", "-Command", "Set-Clipboard -Value $env:FS_TEXT"])
+                    .env("FS_TEXT", text)
+                    .creation_flags(0x0800_0000)
+                    .status();
+            });
+        }
+        "drag" => {
+            let p = s("path");
+            if allowed(sh, &p) {
+                let _ = proxy.send_event(UserEvent::Drag(p));
+            }
+        }
+        "wide" => {
+            let _ = proxy.send_event(UserEvent::Wide(m["wide"].as_bool().unwrap_or(true)));
+        }
+        "title" => {
+            let _ = proxy.send_event(if dlg { UserEvent::DlgTitle(s("title")) } else { UserEvent::Title(s("title")) });
+        }
+        "openDlg" => {
+            let _ = proxy.send_event(UserEvent::OpenDlg(s("kind")));
+        }
+        "closeDlg" => {
+            let _ = proxy.send_event(UserEvent::CloseDlg);
+        }
+        "browse" => {
+            let idx = m["idx"].as_u64().unwrap_or(0);
+            let proxy = proxy.clone();
+            std::thread::spawn(move || {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    let name = dir.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+                    reply(&proxy, dlg, json!({"t": "picked", "idx": idx, "path": dir.to_string_lossy(), "name": name}));
+                }
+            });
+        }
+        _ => {}
+    }
+}
+
+fn mime(path: &str) -> &'static str {
+    match path.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+        "pdf" | "ai" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "txt" | "csv" | "log" => "application/octet-stream",
+        _ => "application/octet-stream",
+    }
+}
+
+fn find_gs() -> Option<PathBuf> {
+    let names = ["gswin64c.exe", "gswin32c.exe"];
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            for n in names {
+                let p = dir.join(n);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    for base in [r"C:\Program Files\gs", r"C:\Program Files (x86)\gs"] {
+        let mut vers: Vec<PathBuf> = subdirs(Path::new(base));
+        vers.sort();
+        for v in vers.into_iter().rev() {
+            for n in names {
+                let p = v.join("bin").join(n);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn render_eps(path: &str) -> Option<Vec<u8>> {
+    use std::os::windows::process::CommandExt;
+    let gs = find_gs()?;
+    let out = std::process::Command::new(gs)
+        .args(["-q", "-dSAFER", "-dBATCH", "-dNOPAUSE", "-dEPSCrop", "-sDEVICE=png16m", "-r110", "-dTextAlphaBits=4", "-dGraphicsAlphaBits=4", "-sOutputFile=-"])
+        .arg(path)
+        .creation_flags(0x0800_0000)
+        .output()
+        .ok()?;
+    (out.status.success() && !out.stdout.is_empty()).then_some(out.stdout)
+}
+
+static CONVERT_LOCK: Mutex<()> = Mutex::new(());
+
+fn convert_office(path: &str) -> Option<Vec<u8>> {
+    convert_with_office(path).or_else(|| convert_with_libreoffice(path))
+}
+
+fn find_soffice() -> Option<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    for base in [r"C:\Program Files\LibreOffice\program", r"C:\Program Files (x86)\LibreOffice\program"] {
+        dirs.push(PathBuf::from(base));
+    }
+    dirs.into_iter().map(|d| d.join("soffice.exe")).find(|p| p.is_file())
+}
+
+fn convert_with_libreoffice(path: &str) -> Option<Vec<u8>> {
+    use std::hash::{Hash, Hasher};
+    use std::os::windows::process::CommandExt;
+    let ext = Path::new(path).extension()?.to_string_lossy().to_ascii_lowercase();
+    if !matches!(ext.as_str(), "doc" | "docx" | "rtf" | "ppt" | "pptx" | "pps" | "ppsx" | "xls" | "xlsx" | "xlsm") {
+        return None;
+    }
+    let soffice = find_soffice()?;
+    let md = std::fs::metadata(path).ok()?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (path, md.len(), md.modified().ok()).hash(&mut h);
+    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("plan-search").join("cache");
+    std::fs::create_dir_all(&dir).ok()?;
+    let out = dir.join(format!("{:016x}.pdf", h.finish()));
+    if let Some(b) = std::fs::read(&out).ok().filter(|b| !b.is_empty()) {
+        return Some(b);
+    }
+    let _g = CONVERT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = out.with_extension("tmp");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).ok()?;
+    let mut child = std::process::Command::new(soffice)
+        .args(["--headless", "--convert-to", "pdf", "--outdir"])
+        .arg(&tmp)
+        .arg(path)
+        .creation_flags(0x0800_0000)
+        .spawn()
+        .ok()?;
+    let start = Instant::now();
+    let ok = loop {
+        match child.try_wait().ok()? {
+            Some(st) => break st.success(),
+            None if start.elapsed() > Duration::from_secs(90) => {
+                let _ = child.kill();
+                break false;
+            }
+            None => std::thread::sleep(Duration::from_millis(150)),
+        }
+    };
+    let pdf = if ok {
+        std::fs::read_dir(&tmp).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().map_or(false, |x| x == "pdf"))
+    } else {
+        None
+    };
+    let bytes = pdf.and_then(|p| std::fs::read(p).ok()).filter(|b| !b.is_empty());
+    let _ = std::fs::remove_dir_all(&tmp);
+    if let Some(b) = &bytes {
+        let _ = std::fs::write(&out, b);
+    }
+    bytes
+}
+
+fn convert_with_office(path: &str) -> Option<Vec<u8>> {
+    use std::hash::{Hash, Hasher};
+    use std::os::windows::process::CommandExt;
+    let ext = Path::new(path).extension()?.to_string_lossy().to_ascii_lowercase();
+    let kind = match ext.as_str() {
+        "doc" | "docx" | "rtf" => "word",
+        "ppt" | "pptx" | "pps" | "ppsx" => "ppt",
+        "xls" | "xlsx" | "xlsm" => "excel",
+        _ => return None,
+    };
+    let md = std::fs::metadata(path).ok()?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (path, md.len(), md.modified().ok()).hash(&mut h);
+    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("plan-search").join("cache");
+    std::fs::create_dir_all(&dir).ok()?;
+    let out = dir.join(format!("{:016x}.pdf", h.finish()));
+    if let Ok(b) = std::fs::read(&out) {
+        if !b.is_empty() {
+            return Some(b);
+        }
+    }
+    let _g = CONVERT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let script = r#"$ErrorActionPreference='Stop'
+if($env:FS_KIND -eq 'word'){
+ $a=New-Object -ComObject Word.Application; $a.Visible=$false; $a.DisplayAlerts=0
+ try{ $d=$a.Documents.Open($env:FS_IN,$false,$true,$false); $d.ExportAsFixedFormat($env:FS_OUT,17); $d.Close($false) } finally { if($a.Documents.Count -eq 0){$a.Quit()} }
+} elseif($env:FS_KIND -eq 'excel'){
+ $a=New-Object -ComObject Excel.Application; $a.Visible=$false; $a.DisplayAlerts=$false
+ try{ $b=$a.Workbooks.Open($env:FS_IN,0,$true); $b.ExportAsFixedFormat(0,$env:FS_OUT); $b.Close($false) } finally { if($a.Workbooks.Count -eq 0){$a.Quit()} }
+} else {
+ $a=New-Object -ComObject PowerPoint.Application
+ try{ $p=$a.Presentations.Open($env:FS_IN,-1,0,0); $p.SaveAs($env:FS_OUT,32); $p.Close() } finally { if($a.Presentations.Count -eq 0){$a.Quit()} }
+}"#;
+    let mut child = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("FS_KIND", kind)
+        .env("FS_IN", path)
+        .env("FS_OUT", &out)
+        .creation_flags(0x0800_0000)
+        .spawn()
+        .ok()?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait().ok()? {
+            Some(st) if st.success() => break,
+            Some(_) => return None,
+            None if start.elapsed() > Duration::from_secs(90) => {
+                let _ = child.kill();
+                return None;
+            }
+            None => std::thread::sleep(Duration::from_millis(150)),
+        }
+    }
+    std::fs::read(&out).ok().filter(|b| !b.is_empty())
+}
+
+fn file_param(uri: &wry::http::Uri) -> String {
+    uri.query()
+        .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("p=")))
+        .map(|v| percent_encoding::percent_decode_str(v).decode_utf8_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn respond(sh: &Shared, req: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+    let uri = req.uri();
+    let build = |status: u16, ct: &str, body: Vec<u8>| {
+        Response::builder()
+            .status(status)
+            .header("Content-Type", ct)
+            .body(Cow::Owned(body))
+            .unwrap()
+    };
+    match uri.path() {
+        "/" => build(200, "text/html; charset=utf-8", INDEX_HTML.as_bytes().to_vec()),
+        "/app.js" => build(200, "text/javascript; charset=utf-8", APP_JS.as_bytes().to_vec()),
+        "/dlg.js" => build(200, "text/javascript; charset=utf-8", DLG_JS.as_bytes().to_vec()),
+        "/dlg-settings" => build(200, "text/html; charset=utf-8", SETTINGS_HTML.as_bytes().to_vec()),
+        "/dlg-manual" => build(200, "text/html; charset=utf-8", MANUAL_HTML.as_bytes().to_vec()),
+        "/file" => {
+            let p = file_param(uri);
+            if !allowed(&sh, &p) {
+                return build(403, "text/plain", Vec::new());
+            }
+            match std::fs::read(&p) {
+                Ok(bytes) if p.to_ascii_lowercase().ends_with(".ai") && !bytes.starts_with(b"%PDF") => build(415, "text/plain", Vec::new()),
+                Ok(bytes) => build(200, mime(&p), bytes),
+                Err(_) => build(404, "text/plain", Vec::new()),
+            }
+        }
+        _ => build(404, "text/plain", Vec::new()),
+    }
+}
+
+fn build_view(ctx: &mut WebContext, window: &tao::window::Window, sh: &Arc<Shared>, proxy: &EventLoopProxy<UserEvent>, url: &str, dlg: bool) -> wry::WebView {
+    let (sh_p, sh_i, proxy_i) = (sh.clone(), sh.clone(), proxy.clone());
+    WebViewBuilder::new_with_web_context(ctx)
+        .with_asynchronous_custom_protocol("app".into(), move |_id, req, responder| {
+            if req.uri().path() == "/convert" {
+                let p = file_param(req.uri());
+                let ok = allowed(&sh_p, &p);
+                std::thread::spawn(move || {
+                    let (status, body) = match ok.then(|| convert_office(&p)).flatten() {
+                        Some(pdf) => (200, pdf),
+                        None if ok => (501, Vec::new()),
+                        None => (403, Vec::new()),
+                    };
+                    responder.respond(Response::builder().status(status).header("Content-Type", "application/pdf").body(Cow::Owned(body)).unwrap());
+                });
+            } else if req.uri().path() == "/render" {
+                let p = file_param(req.uri());
+                let ok = allowed(&sh_p, &p);
+                std::thread::spawn(move || {
+                    let (status, body) = match ok.then(|| render_eps(&p)).flatten() {
+                        Some(png) => (200, png),
+                        None if ok => (501, Vec::new()),
+                        None => (403, Vec::new()),
+                    };
+                    responder.respond(Response::builder().status(status).header("Content-Type", "image/png").body(Cow::Owned(body)).unwrap());
+                });
+            } else {
+                responder.respond(respond(&sh_p, req));
+            }
+        })
+        .with_ipc_handler(move |req| handle_ipc(&sh_i, &proxy_i, dlg, req.body()))
+        .with_url(url)
+        .build(window)
+        .unwrap()
+}
+
+fn main() {
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+
+    let (mon_w, mon_h, scale) = event_loop.primary_monitor().map_or((1600.0, 900.0, 1.0), |m| {
+        (m.size().width as f64 / m.scale_factor(), m.size().height as f64 / m.scale_factor(), m.scale_factor())
+    });
+    let height = (mon_h - 120.0 / scale.max(1.0)).max(600.0);
+    let width = (mon_w - 20.0).clamp(900.0, 1500.0);
+    let window = WindowBuilder::new()
+        .with_title("検索画面")
+        .with_window_icon(Icon::from_resource(1, None).ok())
+        .with_inner_size(LogicalSize::new(COMPACT_WIDTH, height))
+        .with_position(LogicalPosition::new(0.0, 0.0))
+        .build(&event_loop)
+        .unwrap();
+
+    let (roots, lang) = load_settings();
+    let sh = Arc::new(Shared { entries: Mutex::new(None), find_seq: AtomicU64::new(0), roots: Mutex::new(roots), lang: Mutex::new(lang) });
+    start_scan(&sh, &proxy);
+
+    let data_dir = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("plan-search"));
+    let mut ctx = WebContext::new(data_dir);
+    let webview = build_view(&mut ctx, &window, &sh, &proxy, "http://app.localhost/", false);
+    let mut dlg: Option<(tao::window::Window, wry::WebView)> = None;
+
+    event_loop.run(move |event, target, flow| {
+        *flow = ControlFlow::Wait;
+        match event {
+            Event::UserEvent(UserEvent::Js(s)) => {
+                let _ = webview.evaluate_script(&s);
+            }
+            Event::UserEvent(UserEvent::DlgJs(s)) => {
+                if let Some((_, wv)) = &dlg {
+                    let _ = wv.evaluate_script(&s);
+                }
+            }
+            Event::UserEvent(UserEvent::Title(s)) => window.set_title(&s),
+            Event::UserEvent(UserEvent::DlgTitle(s)) => {
+                if let Some((w, _)) = &dlg {
+                    w.set_title(&s);
+                }
+            }
+            Event::UserEvent(UserEvent::OpenDlg(kind)) => {
+                if let Some((w, _)) = &dlg {
+                    w.set_focus();
+                } else {
+                    let (dw, dh, url, title) = if kind == "manual" {
+                        (800.0, 700.0, "http://app.localhost/dlg-manual", "マニュアル")
+                    } else {
+                        (940.0, 720.0, "http://app.localhost/dlg-settings", "設定")
+                    };
+                    let sf = window.scale_factor();
+                    let pos = window.outer_position().unwrap_or(PhysicalPosition::new(0, 0));
+                    let size = window.outer_size();
+                    let (pw, ph) = ((dw * sf) as i32, (dh * sf) as i32);
+                    let (x, y) = if (size.width as f64) / sf < COMPACT_WIDTH * 1.5 {
+                        (pos.x + size.width as i32, pos.y)
+                    } else if let Some(m) = window.current_monitor() {
+                        let (mp, ms) = (m.position(), m.size());
+                        (mp.x + (ms.width as i32 - pw) / 2, mp.y + (ms.height as i32 - ph) / 2)
+                    } else {
+                        (pos.x + (size.width as i32 - pw) / 2, pos.y + (size.height as i32 - ph) / 2)
+                    };
+                    let (x, y) = (x.max(0), y.max(0));
+                    if let Ok(w) = WindowBuilder::new()
+                        .with_title(title)
+                        .with_window_icon(Icon::from_resource(1, None).ok())
+                        .with_owner_window(window.hwnd())
+                        .with_minimizable(false)
+                        .with_inner_size(LogicalSize::new(dw, dh))
+                        .with_position(PhysicalPosition::new(x, y))
+                        .build(target)
+                    {
+                        let view = build_view(&mut ctx, &w, &sh, &proxy, url, true);
+                        unsafe { EnableWindow(window.hwnd() as _, 0) };
+                        dlg = Some((w, view));
+                    }
+                }
+            }
+            Event::UserEvent(UserEvent::CloseDlg) => {
+                if dlg.is_some() {
+                    unsafe { EnableWindow(window.hwnd() as _, 1) };
+                    dlg = None;
+                    window.set_focus();
+                }
+            }
+            Event::UserEvent(UserEvent::Drag(p)) => {
+                let _ = drag::start_drag(
+                    &window,
+                    drag::DragItem::Files(vec![PathBuf::from(p)]),
+                    drag::Image::Raw(DRAG_ICON.to_vec()),
+                    |_, _| {},
+                    Default::default(),
+                );
+            }
+            Event::UserEvent(UserEvent::Wide(wide)) => {
+                window.set_inner_size(LogicalSize::new(if wide { width } else { COMPACT_WIDTH }, height));
+            }
+            Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } => {
+                if dlg.as_ref().map_or(false, |(w, _)| w.id() == window_id) {
+                    unsafe { EnableWindow(window.hwnd() as _, 1) };
+                    dlg = None;
+                    window.set_focus();
+                } else {
+                    *flow = ControlFlow::Exit;
+                }
+            }
+            _ => {}
+        }
+    });
+}

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><title>設定</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;font:15px "Segoe UI","Meiryo UI","Yu Gothic UI","Leelawadee UI",sans-serif;color:#222;background:#fff}
+body{display:flex;flex-direction:column}
+.mbody{flex:1;min-height:0;padding:10px 20px;overflow:auto;line-height:1.8;font-size:14px}
+.mbody h4{margin:10px 0 2px;color:#1a5fd0}
+.mbody ol,.mbody ul{margin:2px 0;padding-left:22px}
+kbd{background:#f0f0f0;border:1px solid #bbb;border-bottom-width:2px;border-radius:3px;padding:0 5px;font:12px Consolas,monospace}
+.langrow{display:flex;align-items:center;gap:10px;padding:10px 16px 0}
+.langrow select{font:inherit;padding:4px 6px}
+.sub{padding:10px 16px 0;font-weight:bold;font-size:13px;color:#444}
+.note{padding:8px 16px;font-size:12px;color:#666;line-height:1.6}
+#roots{padding:0 16px;overflow:auto;flex:1;min-height:60px}
+.rt{display:grid;grid-template-columns:24px 120px 1fr auto 130px 30px;gap:6px;align-items:center;padding:5px 0;border-bottom:1px solid #f0f0f0}
+.rt input[type=text]{font:inherit;padding:4px 6px;border:1px solid #bbb;border-radius:4px;min-width:0}
+.rt.miss input.pth{border-color:#d6504a;background:#fff4f3}
+.rt select{font:inherit;padding:4px}
+.btn{font:inherit;padding:5px 12px;border:1px solid #aaa;background:#fafafa;border-radius:4px;cursor:pointer}
+.btn:hover{background:#eef4ff}
+.btn.pri{background:#2f6fe0;color:#fff;border-color:#1a5fd0}.btn.pri:hover{background:#1a5fd0}
+.acts{display:flex;gap:8px;padding:10px 16px;border-top:1px solid #e0e0e0;align-items:center}
+.acts .sp{flex:1}
+.about{border-top:1px solid #e0e0e0;padding:10px 16px;text-align:center;font-size:12px;color:#777;line-height:1.7;background:#fafafa;border-radius:0 0 8px 8px}
+.page{display:flex;flex-direction:column;height:100%;min-height:0}
+</style></head>
+<body data-page="settings"><div class="page">
+  <div class="langrow"><label for="langsel" data-i18n="sLang"></label><select id="langsel"></select></div>
+  <div class="langrow"><button class="btn" id="shortcut" data-i18n="shortcutBtn"></button><span id="scmsg"></span></div>
+  <div class="sub" data-i18n="sFolders"></div>
+  <div class="note" data-i18n-html="sNote"></div>
+  <div id="roots"></div>
+  <div class="acts"><button class="btn" id="addroot" data-i18n="add"></button><button class="btn" id="defaults" data-i18n="defaults"></button><span class="sp"></span><button class="btn" id="cancel" data-i18n="cancel"></button><button class="btn pri" id="save" data-i18n="save"></button></div>
+  <div class="about" id="about"></div>
+</div>
+<script src="/dlg.js"></script></body></html>

@@ -1,0 +1,28 @@
+[package]
+name = "file-search"
+version = "0.3.0"
+edition = "2021"
+
+[build-dependencies]
+embed-resource = "3"
+
+[dependencies]
+tao = "0.34"
+wry = "0.53"
+serde_json = "1"
+percent-encoding = "2"
+rfd = "0.15"
+drag = "=2.1.0"
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Globalization",
+  "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
