@@ -24,8 +24,11 @@ File đặt lẻ ngang hàng với các thư mục khách (không nằm trong th
 | Định dạng | Ghi chú |
 |---|---|
 | `.d` / `.mk5` (CAD-MARK), `.dxf`, `.ard` (ArtiosCAD) | Vẽ ngay trong ứng dụng; lăn chuột để phóng to/thu nhỏ, kéo để di chuyển, nhấp đúp để vừa khung. `.ard` được giải mã ngược nên file đặc biệt có thể chỉ hiện một phần. |
-| PDF, ảnh, `.ai` (có PDF), `txt` / `csv` / `log` | Hỗ trợ sẵn. |
-| Word / Excel / PowerPoint (`.doc(x)`, `.xls(x)`, `.ppt(x)`) | Chuyển sang PDF chạy ngầm rồi hiển thị; cần Microsoft Office hoặc LibreOffice. |
+| PDF | Hỗ trợ sẵn. |
+| Ảnh: `.png` `.jpg` `.jpeg` `.gif` `.bmp` `.webp` `.svg` | Hỗ trợ sẵn. |
+| `.ai` | Chỉ khi lưu kèm PDF. |
+| Văn bản: `.txt` `.csv` `.log` | UTF-8, nếu lỗi thì đọc theo Shift-JIS. |
+| Word `.doc` `.docx` `.rtf`, Excel `.xls` `.xlsx` `.xlsm`, PowerPoint `.ppt` `.pptx` `.pps` `.ppsx` | Chuyển sang PDF chạy ngầm rồi hiển thị; cần Microsoft Office hoặc LibreOffice. |
 | `.eps` | Cần cài [Ghostscript](https://ghostscript.com/releases/gsdnld.html). |
 
 ## Cài đặt (nút bánh răng)

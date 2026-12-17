@@ -24,8 +24,11 @@ Google ドライブ / Dropbox（または任意のフォルダ）にある顧客
 | 形式 | 備考 |
 |---|---|
 | `.d` / `.mk5`（CAD-MARK）、`.dxf`、`.ard`（ArtiosCAD） | アプリ内で描画。ホイールで拡大縮小、ドラッグで移動、ダブルクリックで全体表示。`.ard` は解析によるため、特殊なファイルは一部しか表示されないことがあります。 |
-| PDF、画像、`.ai`（PDF 互換）、`txt` / `csv` / `log` | 標準対応。 |
-| Word / Excel / PowerPoint（`.doc(x)`、`.xls(x)`、`.ppt(x)`） | バックグラウンドで PDF に変換して表示。Microsoft Office または LibreOffice が必要です。 |
+| PDF | 標準対応。 |
+| 画像：`.png` `.jpg` `.jpeg` `.gif` `.bmp` `.webp` `.svg` | 標準対応。 |
+| `.ai` | PDF 互換で保存されたもののみ。 |
+| テキスト：`.txt` `.csv` `.log` | UTF-8（失敗時は Shift-JIS）。 |
+| Word `.doc` `.docx` `.rtf`、Excel `.xls` `.xlsx` `.xlsm`、PowerPoint `.ppt` `.pptx` `.pps` `.ppsx` | バックグラウンドで PDF に変換して表示。Microsoft Office または LibreOffice が必要です。 |
 | `.eps` | [Ghostscript](https://ghostscript.com/releases/gsdnld.html) が必要です。 |
 
 ## 設定（歯車ボタン）

@@ -24,8 +24,11 @@ Files placed directly beside the customer folders (not inside any folder) are al
 | Format | Notes |
 |---|---|
 | `.d` / `.mk5` (CAD-MARK), `.dxf`, `.ard` (ArtiosCAD) | Drawn in-app; wheel to zoom, drag to pan, double-click to fit. `.ard` is reverse-engineered, so unusual files may be partly shown. |
-| PDF, images, `.ai` (PDF-compatible), `txt` / `csv` / `log` | Built in. |
-| Word / Excel / PowerPoint (`.doc(x)`, `.xls(x)`, `.ppt(x)`) | Converted to PDF in the background; needs Microsoft Office or LibreOffice. |
+| PDF | Built in. |
+| Images: `.png` `.jpg` `.jpeg` `.gif` `.bmp` `.webp` `.svg` | Built in. |
+| `.ai` | Only when saved with PDF compatibility. |
+| Text: `.txt` `.csv` `.log` | UTF-8, falls back to Shift-JIS. |
+| Word `.doc` `.docx` `.rtf`, Excel `.xls` `.xlsx` `.xlsm`, PowerPoint `.ppt` `.pptx` `.pps` `.ppsx` | Converted to PDF in the background; needs Microsoft Office or LibreOffice. |
 | `.eps` | Needs [Ghostscript](https://ghostscript.com/releases/gsdnld.html). |
 
 ## Settings (gear button)
