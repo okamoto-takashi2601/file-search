@@ -26,6 +26,7 @@ Google ドライブ / Dropbox（または任意のフォルダ）にある顧客
 | `.d` / `.mk5`（CAD-MARK）、`.dxf`、`.ard`（ArtiosCAD） | アプリ内で描画。ホイールで拡大縮小、ドラッグで移動、ダブルクリックで全体表示。`.ard` は解析によるため、特殊なファイルは一部しか表示されないことがあります。 |
 | PDF | 標準対応。 |
 | 画像：`.png` `.jpg` `.jpeg` `.gif` `.bmp` `.webp` `.svg` | 標準対応。 |
+| `.tif` `.tiff` | Windows の画像ライブラリで PNG に変換して表示（先頭ページのみ）。 |
 | `.ai` | PDF 互換で保存されたもののみ。 |
 | テキスト：`.txt` `.csv` `.log` | UTF-8（失敗時は Shift-JIS）。 |
 | Word `.doc` `.docx` `.rtf`、Excel `.xls` `.xlsx` `.xlsm`、PowerPoint `.ppt` `.pptx` `.pps` `.ppsx` | バックグラウンドで PDF に変換して表示。Microsoft Office または LibreOffice が必要です。 |
@@ -41,6 +42,10 @@ Google ドライブ / Dropbox（または任意のフォルダ）にある顧客
 - デスクトップへのショートカット作成。
 
 設定は `%LOCALAPPDATA%\plan-search\settings.json` に保存されます。
+
+## アップデート
+
+起動時に GitHub の最新リリースを確認します。新しいバージョンがあると左列の下部にバーが表示されます。**更新** を押すとインストーラーをダウンロードし、SHA-256 を検証して実行、アプリが再起動します。通信先はリリース情報のみで、個人情報は送信しません。
 
 ## ソースからビルド
 

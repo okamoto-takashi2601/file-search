@@ -302,6 +302,11 @@ async function preview(f: FileItem) {
       img.onerror = () => { if (token === pvToken) epsHelp(); };
       img.src = '/render?p=' + encodeURIComponent(f.p);
       showOnly('img');
+    } else if (ext === 'tif' || ext === 'tiff') {
+      const img = $<HTMLImageElement>('img');
+      img.onerror = () => { if (token === pvToken) msg(t('noPreview', { ext })); };
+      img.src = '/tiff?p=' + encodeURIComponent(f.p);
+      showOnly('img');
     } else if (['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'svg'].includes(ext)) {
       $<HTMLImageElement>('img').src = enc(f.p);
       showOnly('img');
@@ -349,6 +354,22 @@ async function preview(f: FileItem) {
 }
 
 
+
+let updVer = '';
+function showUpdate(failed: boolean) {
+  if (!updVer) return;
+  $('upd').classList.remove('hide');
+  $('updmsg').textContent = failed ? t('updFail') : t('updAvail', { v: updVer });
+  const b = $<HTMLButtonElement>('updbtn');
+  b.disabled = false;
+  b.textContent = t('updBtn');
+}
+$('updbtn').addEventListener('click', () => {
+  const b = $<HTMLButtonElement>('updbtn');
+  b.disabled = true;
+  b.textContent = t('updBusy');
+  send({ cmd: 'update' });
+});
 
 function fitWindow() {
   send({ cmd: 'wide', wide: !document.body.classList.contains('compact') });
@@ -420,6 +441,11 @@ q.addEventListener('keydown', (e) => { if (e.key === 'ArrowDown' && folders.leng
   } else if (m.t === 'settings') {
     savedRoots = m.roots;
     renderInfo();
+  } else if (m.t === 'update') {
+    updVer = m.version;
+    showUpdate(false);
+  } else if (m.t === 'updateFail') {
+    showUpdate(true);
   } else if (m.t === 'applied') {
     if (isLang(m.lang)) setLang(m.lang);
     applyLang();

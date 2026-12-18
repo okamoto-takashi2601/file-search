@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,7 @@ const MANUAL_HTML: &str = include_str!("../ui/manual.html");
 const MAX_FILES: usize = 2000;
 const COMPACT_WIDTH: f64 = 340.0;
 const DRAG_ICON: &[u8] = include_bytes!("../assets/drag.png");
+const REPO: &str = "okamoto-takashi2601/file-search";
 const GS_URL: &str = "https://ghostscript.com/releases/gsdnld.html";
 
 struct Entry {
@@ -56,6 +57,7 @@ enum UserEvent {
     DlgTitle(String),
     OpenDlg(String),
     CloseDlg,
+    Quit,
 }
 
 struct Shared {
@@ -63,6 +65,14 @@ struct Shared {
     find_seq: AtomicU64,
     roots: Mutex<Vec<Root>>,
     lang: Mutex<String>,
+    update: Mutex<Option<Update>>,
+    checked: AtomicBool,
+}
+
+struct Update {
+    version: String,
+    url: String,
+    digest: String,
 }
 
 fn w(s: &str) -> Vec<u16> {
@@ -265,6 +275,70 @@ fn reply(proxy: &EventLoopProxy<UserEvent>, dlg: bool, v: Value) {
     let _ = proxy.send_event(if dlg { UserEvent::DlgJs(s) } else { UserEvent::Js(s) });
 }
 
+fn curl(args: &[&str]) -> Option<Vec<u8>> {
+    use std::os::windows::process::CommandExt;
+    let out = std::process::Command::new("curl.exe").args(args).creation_flags(0x0800_0000).output().ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
+fn newer(a: &str, b: &str) -> bool {
+    let parse = |s: &str| s.trim_start_matches('v').split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    parse(a) > parse(b)
+}
+
+fn check_update(sh: Arc<Shared>, proxy: EventLoopProxy<UserEvent>) {
+    let api = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    let Some(body) = curl(&["-sL", "--fail", "--max-time", "15", "-H", "Accept: application/vnd.github+json", &api]) else { return };
+    let Ok(v) = serde_json::from_slice::<Value>(&body) else { return };
+    let tag = v["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
+    if tag.is_empty() || !newer(&tag, env!("CARGO_PKG_VERSION")) {
+        return;
+    }
+    let prefix = format!("https://github.com/{REPO}/releases/download/");
+    let Some(asset) = v["assets"].as_array().and_then(|a| {
+        a.iter().find(|x| {
+            x["name"].as_str().map_or(false, |n| n.starts_with("file-search-setup-") && n.ends_with(".exe"))
+                && x["browser_download_url"].as_str().map_or(false, |u| u.starts_with(&prefix))
+        })
+    }) else { return };
+    let url = asset["browser_download_url"].as_str().unwrap_or("").to_string();
+    let digest = asset["digest"].as_str().unwrap_or("").trim_start_matches("sha256:").to_string();
+    *sh.update.lock().unwrap() = Some(Update { version: tag.clone(), url, digest });
+    js(&proxy, json!({"t": "update", "version": tag}));
+}
+
+fn run_update(sh: Arc<Shared>, proxy: EventLoopProxy<UserEvent>) {
+    use std::os::windows::process::CommandExt;
+    let fail = |proxy: &EventLoopProxy<UserEvent>| js(proxy, json!({"t": "updateFail"}));
+    let Some((version, url, digest)) = sh.update.lock().unwrap().as_ref().map(|u| (u.version.clone(), u.url.clone(), u.digest.clone())) else { return };
+    let dir = std::env::temp_dir().join("file-search-update");
+    let dest = dir.join(format!("file-search-setup-{version}.exe"));
+    let ok = std::fs::create_dir_all(&dir).is_ok()
+        && curl(&["-sL", "--fail", "--max-time", "300", "-o", &dest.to_string_lossy(), &url]).is_some();
+    if !ok {
+        return fail(&proxy);
+    }
+    if !digest.is_empty() {
+        let got = std::process::Command::new("certutil.exe")
+            .args(["-hashfile"])
+            .arg(&dest)
+            .arg("SHA256")
+            .creation_flags(0x0800_0000)
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().nth(1).map(|l| l.replace(' ', "").to_ascii_lowercase()));
+        if got.as_deref() != Some(digest.to_ascii_lowercase().as_str()) {
+            let _ = std::fs::remove_file(&dest);
+            return fail(&proxy);
+        }
+    }
+    if std::process::Command::new(&dest).args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RELAUNCH=1"]).spawn().is_ok() {
+        let _ = proxy.send_event(UserEvent::Quit);
+    } else {
+        fail(&proxy);
+    }
+}
+
 fn js(proxy: &EventLoopProxy<UserEvent>, v: Value) {
     let _ = proxy.send_event(UserEvent::Js(format!("window.recv({})", v)));
 }
@@ -359,6 +433,10 @@ fn handle_ipc(sh: &Arc<Shared>, proxy: &EventLoopProxy<UserEvent>, dlg: bool, bo
         "hello" => {
             reply(proxy, dlg, json!({"t": "init", "lang": sh.lang.lock().unwrap().clone()}));
             if !dlg {
+                if !sh.checked.swap(true, Ordering::Relaxed) {
+                    let (sh, proxy) = (sh.clone(), proxy.clone());
+                    std::thread::spawn(move || check_update(sh, proxy));
+                }
                 if let Some(es) = &*sh.entries.lock().unwrap() {
                     js(proxy, json!({"t": "ready", "n": es.len()}));
                 }
@@ -390,6 +468,10 @@ fn handle_ipc(sh: &Arc<Shared>, proxy: &EventLoopProxy<UserEvent>, dlg: bool, bo
             });
         }
         "gsurl" => shell_open(GS_URL),
+        "update" => {
+            let (sh, proxy) = (sh.clone(), proxy.clone());
+            std::thread::spawn(move || run_update(sh, proxy));
+        }
         "reveal" => {
             let p = s("path");
             if allowed(sh, &p) {
@@ -492,6 +574,43 @@ fn find_gs() -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn convert_tiff(path: &str) -> Option<Vec<u8>> {
+    use std::hash::{Hash, Hasher};
+    use std::os::windows::process::CommandExt;
+    let md = std::fs::metadata(path).ok()?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (path, md.len(), md.modified().ok()).hash(&mut h);
+    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("plan-search").join("cache");
+    std::fs::create_dir_all(&dir).ok()?;
+    let out = dir.join(format!("{:016x}.png", h.finish()));
+    if let Some(b) = std::fs::read(&out).ok().filter(|b| !b.is_empty()) {
+        return Some(b);
+    }
+    let _g = CONVERT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let script = "$ErrorActionPreference='Stop';Add-Type -AssemblyName System.Drawing;\
+        $i=[System.Drawing.Image]::FromFile($env:FS_IN);try{$i.Save($env:FS_OUT,[System.Drawing.Imaging.ImageFormat]::Png)}finally{$i.Dispose()}";
+    let mut child = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("FS_IN", path)
+        .env("FS_OUT", &out)
+        .creation_flags(0x0800_0000)
+        .spawn()
+        .ok()?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait().ok()? {
+            Some(st) if st.success() => break,
+            Some(_) => return None,
+            None if start.elapsed() > Duration::from_secs(60) => {
+                let _ = child.kill();
+                return None;
+            }
+            None => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+    std::fs::read(&out).ok().filter(|b| !b.is_empty())
 }
 
 fn render_eps(path: &str) -> Option<Vec<u8>> {
@@ -680,6 +799,17 @@ fn build_view(ctx: &mut WebContext, window: &tao::window::Window, sh: &Arc<Share
                     };
                     responder.respond(Response::builder().status(status).header("Content-Type", "application/pdf").body(Cow::Owned(body)).unwrap());
                 });
+            } else if req.uri().path() == "/tiff" {
+                let p = file_param(req.uri());
+                let ok = allowed(&sh_p, &p);
+                std::thread::spawn(move || {
+                    let (status, body) = match ok.then(|| convert_tiff(&p)).flatten() {
+                        Some(png) => (200, png),
+                        None if ok => (501, Vec::new()),
+                        None => (403, Vec::new()),
+                    };
+                    responder.respond(Response::builder().status(status).header("Content-Type", "image/png").body(Cow::Owned(body)).unwrap());
+                });
             } else if req.uri().path() == "/render" {
                 let p = file_param(req.uri());
                 let ok = allowed(&sh_p, &p);
@@ -719,7 +849,7 @@ fn main() {
         .unwrap();
 
     let (roots, lang) = load_settings();
-    let sh = Arc::new(Shared { entries: Mutex::new(None), find_seq: AtomicU64::new(0), roots: Mutex::new(roots), lang: Mutex::new(lang) });
+    let sh = Arc::new(Shared { entries: Mutex::new(None), find_seq: AtomicU64::new(0), roots: Mutex::new(roots), lang: Mutex::new(lang), update: Mutex::new(None), checked: AtomicBool::new(false) });
     start_scan(&sh, &proxy);
 
     let data_dir = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("plan-search"));
@@ -781,6 +911,7 @@ fn main() {
                     }
                 }
             }
+            Event::UserEvent(UserEvent::Quit) => *flow = ControlFlow::Exit,
             Event::UserEvent(UserEvent::CloseDlg) => {
                 if dlg.is_some() {
                     unsafe { EnableWindow(window.hwnd() as _, 1) };

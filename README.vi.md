@@ -26,6 +26,7 @@ File đặt lẻ ngang hàng với các thư mục khách (không nằm trong th
 | `.d` / `.mk5` (CAD-MARK), `.dxf`, `.ard` (ArtiosCAD) | Vẽ ngay trong ứng dụng; lăn chuột để phóng to/thu nhỏ, kéo để di chuyển, nhấp đúp để vừa khung. `.ard` được giải mã ngược nên file đặc biệt có thể chỉ hiện một phần. |
 | PDF | Hỗ trợ sẵn. |
 | Ảnh: `.png` `.jpg` `.jpeg` `.gif` `.bmp` `.webp` `.svg` | Hỗ trợ sẵn. |
+| `.tif` `.tiff` | Chuyển sang PNG bằng thư viện ảnh của Windows (chỉ trang đầu). |
 | `.ai` | Chỉ khi lưu kèm PDF. |
 | Văn bản: `.txt` `.csv` `.log` | UTF-8, nếu lỗi thì đọc theo Shift-JIS. |
 | Word `.doc` `.docx` `.rtf`, Excel `.xls` `.xlsx` `.xlsm`, PowerPoint `.ppt` `.pptx` `.pps` `.ppsx` | Chuyển sang PDF chạy ngầm rồi hiển thị; cần Microsoft Office hoặc LibreOffice. |
@@ -41,6 +42,10 @@ File đặt lẻ ngang hàng với các thư mục khách (không nằm trong th
 - Tạo shortcut ra desktop.
 
 Cài đặt được lưu tại `%LOCALAPPDATA%\plan-search\settings.json`.
+
+## Cập nhật
+
+Khi mở, ứng dụng kiểm tra bản phát hành mới nhất trên GitHub. Nếu có bản mới, một thanh thông báo hiện ở cuối cột trái; bấm **Cập nhật** thì installer được tải về, kiểm tra SHA-256, chạy và ứng dụng tự mở lại. Chỉ truy cập trang phát hành, không gửi dữ liệu cá nhân.
 
 ## Build từ source
 

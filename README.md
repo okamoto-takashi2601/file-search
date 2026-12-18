@@ -26,6 +26,7 @@ Files placed directly beside the customer folders (not inside any folder) are al
 | `.d` / `.mk5` (CAD-MARK), `.dxf`, `.ard` (ArtiosCAD) | Drawn in-app; wheel to zoom, drag to pan, double-click to fit. `.ard` is reverse-engineered, so unusual files may be partly shown. |
 | PDF | Built in. |
 | Images: `.png` `.jpg` `.jpeg` `.gif` `.bmp` `.webp` `.svg` | Built in. |
+| `.tif` `.tiff` | Converted to PNG with Windows' own image library (first page only). |
 | `.ai` | Only when saved with PDF compatibility. |
 | Text: `.txt` `.csv` `.log` | UTF-8, falls back to Shift-JIS. |
 | Word `.doc` `.docx` `.rtf`, Excel `.xls` `.xlsx` `.xlsm`, PowerPoint `.ppt` `.pptx` `.pps` `.ppsx` | Converted to PDF in the background; needs Microsoft Office or LibreOffice. |
@@ -41,6 +42,10 @@ Files placed directly beside the customer folders (not inside any folder) are al
 - Create a desktop shortcut.
 
 Settings are stored in `%LOCALAPPDATA%\plan-search\settings.json`.
+
+## Updates
+
+On startup the app checks the latest GitHub release. If a newer version exists, a bar appears at the bottom of the left column; press **Update** and the installer is downloaded, verified (SHA-256), run, and the app restarts. Only the release page is contacted; no personal data is sent.
 
 ## Build from source
 

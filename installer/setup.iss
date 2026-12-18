@@ -1,5 +1,5 @@
 #define AppName "File Search"
-#define AppVersion "0.3.0"
+#define AppVersion "0.4.0"
 #define AppExe "file-search.exe"
 
 [Setup]
@@ -39,8 +39,14 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExe}"; Flags: nowait; Check: RelaunchRequested
 
 [Code]
+function RelaunchRequested: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
 procedure CloseApp;
 var
   rc: Integer;
