@@ -73,6 +73,11 @@ function apply() {
   const sel = $<HTMLSelectElement>('langsel');
   sel.innerHTML = LANGS.map((l) => `<option value="${l}">${NAMES[l]}</option>`).join('');
   sel.value = getLang();
+  const zs = $<HTMLSelectElement>('zoomsel');
+  const cur = Math.round((Number(localStorage.getItem('fsZoom')) || 1) * 10);
+  zs.innerHTML = '';
+  for (let p = 8; p <= 16; p++) zs.append(new Option(p * 10 + '%' + (p === 10 ? ' ' + t('zoomStd') : ''), String(p)));
+  zs.value = String(Math.min(16, Math.max(8, cur)));
   renderRoots();
 }
 
@@ -117,7 +122,10 @@ if (page === 'manual') {
   $('shortcut').addEventListener('click', () => { $('scmsg').textContent = ''; send({ cmd: 'shortcut' }); });
   $('defaults').addEventListener('click', () => send({ cmd: 'defaults' }));
   $('cancel').addEventListener('click', close);
-  $('save').addEventListener('click', () => send({ cmd: 'saveSettings', roots: setRoots, lang: getLang() }));
+  $('save').addEventListener('click', () => {
+    localStorage.setItem('fsZoom', String(Number($<HTMLSelectElement>('zoomsel').value) / 10));
+    send({ cmd: 'saveSettings', roots: setRoots, lang: getLang() });
+  });
 }
 
 setLang(detectLang());

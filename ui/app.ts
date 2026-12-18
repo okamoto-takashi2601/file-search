@@ -785,6 +785,7 @@ q.addEventListener('keydown', (e) => { if (e.key === 'ArrowDown' && folders.leng
   } else if (m.t === 'applied') {
     $('warn').classList.add('hide');
     if (isLang(m.lang)) setLang(m.lang);
+    setZoom(Number(localStorage.getItem('fsZoom')) || 1);
     applyLang();
     send({ cmd: 'getSettings' });
     folders = [];

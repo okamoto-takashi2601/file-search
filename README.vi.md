@@ -6,7 +6,7 @@ Công cụ desktop nhỏ, nhanh cho Windows, dùng để tìm thư mục khách 
 
 ## Tải về
 
-Tải **file-search-setup-0.4.2.exe** ở [bản phát hành mới nhất](https://github.com/okamoto-takashi2601/file-search/releases/latest) rồi chạy. Cài theo từng người dùng (không cần quyền quản trị) và có thể tạo shortcut ngoài desktop.
+Tải **file-search-setup-0.4.3.exe** ở [bản phát hành mới nhất](https://github.com/okamoto-takashi2601/file-search/releases/latest) rồi chạy. Cài theo từng người dùng (không cần quyền quản trị) và có thể tạo shortcut ngoài desktop.
 
 Yêu cầu: Windows 10/11 có WebView2 runtime (Windows 11 đã cài sẵn).
 
@@ -19,7 +19,7 @@ Yêu cầu: Windows 10/11 có WebView2 runtime (Windows 11 đã cài sẵn).
 
 File đặt lẻ ngang hàng với các thư mục khách (không nằm trong thư mục nào) cũng tìm được. Danh sách thư mục hiển thị tối đa 10000 dòng (việc lọc luôn tìm trên toàn bộ), danh sách file tối đa 1000 file.
 
-Tiện ích: bấm chuột phải vào khách để **ghim** lên đầu (★), tiếp theo là 5 khách xem gần nhất; sắp xếp file theo tên, mới nhất, cũ nhất hoặc dung lượng; bấm đúp vào khung xem trước để mở file; `Ctrl+F` vào ô lọc, `Ctrl+L` chép đường dẫn đang chọn, `F5` (hoặc nút ↻) để tải lại. Danh sách lần trước được lưu đệm để mở ngay và cập nhật ngầm. Chỉ chạy một cửa sổ và vị trí cửa sổ được nhớ. Chọn nhiều file bằng `Ctrl`/`Shift`+click hoặc `Ctrl+A` để sao chép hoặc kéo cùng lúc; file `.tif` nhiều trang có nút ◀ ▶ chuyển trang; `Ctrl` + `+`/`-`/`0` đổi cỡ chữ. Log ghi tại `%LOCALAPPDATA%\plan-search\app.log` (Cài đặt → Hiện file log).
+Tiện ích: bấm chuột phải vào khách để **ghim** lên đầu (★), tiếp theo là 5 khách xem gần nhất; sắp xếp file theo tên, mới nhất, cũ nhất hoặc dung lượng; bấm đúp vào khung xem trước để mở file; `Ctrl+F` vào ô lọc, `Ctrl+L` chép đường dẫn đang chọn, `F5` (hoặc nút ↻) để tải lại. Danh sách lần trước được lưu đệm để mở ngay và cập nhật ngầm. Chỉ chạy một cửa sổ và vị trí cửa sổ được nhớ. Chọn nhiều file bằng `Ctrl`/`Shift`+click hoặc `Ctrl+A` để sao chép hoặc kéo cùng lúc; file `.tif` nhiều trang có nút ◀ ▶ chuyển trang; `Ctrl` + `+`/`-`/`0` đổi cỡ chữ (hoặc Cài đặt → Cỡ chữ). Log ghi tại `%LOCALAPPDATA%\plan-search\app.log` (Cài đặt → Hiện file log).
 
 ## Định dạng xem trước
 
