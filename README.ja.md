@@ -6,7 +6,7 @@ Google ドライブ / Dropbox（または任意のフォルダ）にある顧客
 
 ## ダウンロード
 
-[最新リリース](https://github.com/okamoto-takashi2601/file-search/releases/latest)から **file-search-setup-0.3.0.exe** をダウンロードして実行してください。ユーザー単位でインストールされ（管理者権限は不要）、デスクトップのショートカットも作成できます。
+[最新リリース](https://github.com/okamoto-takashi2601/file-search/releases/latest)から **file-search-setup-0.4.0.exe** をダウンロードして実行してください。ユーザー単位でインストールされ（管理者権限は不要）、デスクトップのショートカットも作成できます。
 
 動作環境：Windows 10/11、WebView2 ランタイム（Windows 11 には標準搭載）。
 

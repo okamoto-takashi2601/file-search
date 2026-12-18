@@ -6,7 +6,7 @@ A small, fast Windows desktop tool for finding customer folders in Google Drive 
 
 ## Download
 
-Get **file-search-setup-0.3.0.exe** from the [latest release](https://github.com/okamoto-takashi2601/file-search/releases/latest) and run it. It installs per user (no administrator rights needed) and can add a desktop shortcut.
+Get **file-search-setup-0.4.0.exe** from the [latest release](https://github.com/okamoto-takashi2601/file-search/releases/latest) and run it. It installs per user (no administrator rights needed) and can add a desktop shortcut.
 
 Requirements: Windows 10/11 with the WebView2 runtime (preinstalled on Windows 11).
 

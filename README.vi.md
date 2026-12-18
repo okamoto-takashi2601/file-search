@@ -6,7 +6,7 @@ Công cụ desktop nhỏ, nhanh cho Windows, dùng để tìm thư mục khách 
 
 ## Tải về
 
-Tải **file-search-setup-0.3.0.exe** ở [bản phát hành mới nhất](https://github.com/okamoto-takashi2601/file-search/releases/latest) rồi chạy. Cài theo từng người dùng (không cần quyền quản trị) và có thể tạo shortcut ngoài desktop.
+Tải **file-search-setup-0.4.0.exe** ở [bản phát hành mới nhất](https://github.com/okamoto-takashi2601/file-search/releases/latest) rồi chạy. Cài theo từng người dùng (không cần quyền quản trị) và có thể tạo shortcut ngoài desktop.
 
 Yêu cầu: Windows 10/11 có WebView2 runtime (Windows 11 đã cài sẵn).
 
