@@ -121,8 +121,14 @@ function moveFile(d: number) {
 }
 
 function pick(f: FileItem) {
+  const prev = rowEls.get(selFile);
+  const next = rowEls.get(f.p);
   selFile = f.p;
-  renderFiles();
+  if (next) {
+    prev?.classList.remove('sel');
+    next.classList.add('sel');
+    next.scrollIntoView({ block: 'nearest' });
+  } else renderFiles();
   preview(f);
 }
 
@@ -187,6 +193,8 @@ function buildRows(): Row[] {
   return rows;
 }
 
+const rowEls = new Map<string, HTMLElement>();
+
 function renderFiles() {
   const tree = viewMode === 'tree';
   let rows: Row[];
@@ -201,6 +209,7 @@ function renderFiles() {
   const ul = $('files');
   ul.classList.toggle('tree', tree);
   ul.textContent = '';
+  rowEls.clear();
   for (const r of rows) {
     const li = document.createElement('li');
     li.style.paddingLeft = 10 + r.depth * 16 + 'px';
@@ -225,6 +234,7 @@ function renderFiles() {
       li.addEventListener('click', () => { pick(f); $('files').focus(); });
       li.addEventListener('dblclick', () => send({ cmd: 'openfile', path: f.p }));
       wireRow(li, f.p, false);
+      rowEls.set(f.p, li);
     }
     ul.append(li);
     if (!r.dir && r.f.p === selFile) li.scrollIntoView({ block: 'nearest' });
