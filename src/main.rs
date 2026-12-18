@@ -14,6 +14,7 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows};
 use tao::window::{Icon, WindowBuilder};
 use windows_sys::Win32::Globalization::{LCMapStringEx, LCMAP_FULLWIDTH, LCMAP_LOWERCASE};
+use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -98,9 +99,22 @@ fn tokens(q: &str) -> Vec<String> {
     normalize(q).split_whitespace().map(String::from).collect()
 }
 
+const GDRIVE_DEFAULT: &str = r"G:\共有ドライブ";
+
+fn detect_gdrive() -> Option<String> {
+    let mask = unsafe { GetLogicalDrives() };
+    (0..26u8)
+        .filter(|i| mask & (1 << i) != 0)
+        .flat_map(|i| {
+            let l = (b'A' + i) as char;
+            [format!(r"{l}:\共有ドライブ"), format!(r"{l}:\Shared drives")]
+        })
+        .find(|p| Path::new(p).is_dir())
+}
+
 fn default_roots() -> Vec<Root> {
     vec![
-        Root { name: "GDrive".into(), path: r"G:\共有ドライブ".into(), kind: "group".into(), enabled: true },
+        Root { name: "GDrive".into(), path: detect_gdrive().unwrap_or_else(|| GDRIVE_DEFAULT.into()), kind: "group".into(), enabled: true },
         Root { name: "Dropbox".into(), path: r"\\old\OLD".into(), kind: "direct".into(), enabled: true },
     ]
 }
@@ -146,7 +160,15 @@ fn load_settings() -> (Vec<Root>, String) {
         .and_then(|f| std::fs::read_to_string(f).ok())
         .and_then(|t| serde_json::from_str::<Value>(&t).ok());
     match v {
-        Some(v) => (roots_from_json(&v["roots"]), v["lang"].as_str().unwrap_or("").to_string()),
+        Some(v) => {
+            let mut roots = roots_from_json(&v["roots"]);
+            if !Path::new(GDRIVE_DEFAULT).is_dir() {
+                if let Some(p) = detect_gdrive() {
+                    roots.iter_mut().filter(|r| r.path == GDRIVE_DEFAULT).for_each(|r| r.path = p.clone());
+                }
+            }
+            (roots, v["lang"].as_str().unwrap_or("").to_string())
+        }
         None => (default_roots(), String::new()),
     }
 }
@@ -169,7 +191,7 @@ fn subdirs(path: &Path) -> Vec<PathBuf> {
 
 fn scan(roots: &[Root]) -> Vec<Entry> {
     let mut out = Vec::new();
-    for (i, r) in roots.iter().enumerate().filter(|(_, r)| r.enabled) {
+    for (i, r) in roots.iter().enumerate().filter(|(_, r)| r.enabled && Path::new(&r.path).is_dir()) {
         let top = subdirs(Path::new(&r.path));
         let mut dirs: Vec<PathBuf> = if r.kind == "group" {
             top.into_iter()

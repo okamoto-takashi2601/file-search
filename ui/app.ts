@@ -355,6 +355,14 @@ async function preview(f: FileItem) {
 
 
 
+let total = 0;
+function showNoRoot() {
+  $('warnmsg').textContent = t('noRoot');
+  $('warnbtn').textContent = t('noRootBtn');
+  $('warn').classList.remove('hide');
+  setStatus(() => t('noRootStat'));
+}
+
 let updVer = '';
 function showUpdate(failed: boolean) {
   if (!updVer) return;
@@ -426,8 +434,10 @@ q.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' || e.isComposing) return;
   q.select();
   if (!ready) { setStatus(() => t('loading')); return; }
+  if (!total) { showNoRoot(); return; }
   send({ cmd: 'search', q: q.value });
 });
+$('warnbtn').addEventListener('click', () => send({ cmd: 'openDlg', kind: 'settings' }));
 q.addEventListener('click', () => q.select());
 q.addEventListener('keydown', (e) => { if (e.key === 'ArrowDown' && folders.length) { e.preventDefault(); $('folders').focus(); } });
 
@@ -447,6 +457,7 @@ q.addEventListener('keydown', (e) => { if (e.key === 'ArrowDown' && folders.leng
   } else if (m.t === 'updateFail') {
     showUpdate(true);
   } else if (m.t === 'applied') {
+    $('warn').classList.add('hide');
     if (isLang(m.lang)) setLang(m.lang);
     applyLang();
     send({ cmd: 'getSettings' });
@@ -458,6 +469,8 @@ q.addEventListener('keydown', (e) => { if (e.key === 'ArrowDown' && folders.leng
   } else if (m.t === 'ready') {
     ready = true;
     const n = m.n;
+    total = n;
+    if (n) $('warn').classList.add('hide');
     setStatus(() => t('loaded', { n }));
   } else if (m.t === 'folders') {
     folders = m.items;
