@@ -411,7 +411,7 @@ function renderInfo() {
   on.forEach((r, i) => {
     if (i) fr.append(', ');
     const s = document.createElement('span');
-    s.textContent = r.name;
+    s.textContent = (r.exists ? '〇 ' : '× ') + r.name;
     s.title = r.path;
     if (!r.exists) { s.className = 'miss'; s.title = `${r.path} (${t('missing')})`; }
     fr.append(s);
@@ -438,6 +438,7 @@ function applyLang() {
 
 $('help').addEventListener('click', () => send({ cmd: 'openDlg', kind: 'manual' }));
 $('gear').addEventListener('click', () => send({ cmd: 'openDlg', kind: 'settings' }));
+$('foot').addEventListener('click', () => send({ cmd: 'openDlg', kind: 'settings' }));
 
 const q = $<HTMLInputElement>('q');
 q.addEventListener('keydown', (e) => {
@@ -514,7 +515,11 @@ $('mq').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.isComposing) {
     e.preventDefault();
     searchFiles($<HTMLInputElement>('mq').value.trim());
-  } else if (e.key === 'ArrowDown' && files.length) { e.preventDefault(); $('files').focus(); }
+  } else if (e.key === 'ArrowDown' && ordered.length) {
+    e.preventDefault();
+    if (!selFile) pick(ordered[0]);
+    $('files').focus();
+  }
   else if (e.key === 'ArrowUp' || e.key === 'Escape') { e.preventDefault(); $('folders').focus(); }
   else if (e.key === 'ArrowLeft') {
     const el = $<HTMLInputElement>('mq');
@@ -523,7 +528,7 @@ $('mq').addEventListener('keydown', (e) => {
 });
 $('files').addEventListener('keydown', (e) => {
   if (e.key === 'ArrowDown') { e.preventDefault(); moveFile(1); }
-  else if (e.key === 'ArrowUp') { e.preventDefault(); if (ordered[0] && ordered[0].p === selFile) $('mq').focus(); else moveFile(-1); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); if (!selFile || (ordered[0] && ordered[0].p === selFile)) $('mq').focus(); else moveFile(-1); }
   else if (e.key === 'Enter' && selFile) { e.preventDefault(); send({ cmd: 'openfile', path: selFile }); }
   else if (e.key === 'ArrowLeft' || e.key === 'Escape') { e.preventDefault(); $('folders').focus(); }
 });
