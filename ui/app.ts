@@ -144,10 +144,12 @@ function resetFiles() {
   renderMt();
 }
 
+let fileQ = '';
 function searchFiles(q: string, browse = false) {
   const f = folders[selFolder];
   if (!f) return;
   if (f.file) return showSingle(f);
+  fileQ = q;
   seq++;
   files = [];
   selFile = '';
@@ -418,7 +420,7 @@ function renderFiles() {
       const f = r.f;
       li.className = 'f' + (f.p === selFile ? ' sel' : '');
       li.innerHTML = '<span class="n"></span><span class="m"></span>';
-      (li.children[0] as HTMLElement).textContent = tree ? base(f.r) : f.r;
+      highlight(li.children[0] as HTMLElement, tree ? base(f.r) : f.r, fileQ);
       (li.children[1] as HTMLElement).textContent = `${fmtSize(f.s)}  ${fmtDate(f.m)}`;
       li.addEventListener('click', () => { pick(f); $('files').focus(); });
       li.addEventListener('dblclick', () => send({ cmd: 'openfile', path: f.p }));
