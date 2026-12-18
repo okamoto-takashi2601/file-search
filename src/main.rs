@@ -57,7 +57,7 @@ enum UserEvent {
     Js(String),
     Title(String),
     Wide(bool),
-    Drag(String),
+    Drag(Vec<String>),
     DlgJs(String),
     DlgTitle(String),
     OpenDlg(String),
@@ -302,6 +302,43 @@ fn save_cache(sig: &str, es: &[Entry]) {
     let _ = std::fs::write(f, json!({"sig": sig, "entries": entries}).to_string());
 }
 
+fn log_file() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("plan-search").join("app.log"))
+}
+
+fn log(msg: &str) {
+    use std::io::Write;
+    let Some(f) = log_file() else { return };
+    if std::fs::metadata(&f).map_or(false, |m| m.len() > 256 * 1024) {
+        let _ = std::fs::rename(&f, f.with_file_name("app.old.log"));
+    }
+    if let Ok(mut h) = std::fs::OpenOptions::new().create(true).append(true).open(&f) {
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let (d, r) = ((secs / 86400) as i64 + 719468, secs % 86400);
+        let era = d.div_euclid(146097);
+        let doe = d.rem_euclid(146097);
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let mon = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = yoe + era * 400 + i64::from(mon <= 2);
+        let _ = writeln!(h, "[{year:04}-{mon:02}-{day:02} {:02}:{:02}:{:02} UTC] {msg}", r / 3600, r % 3600 / 60, r % 60);
+    }
+}
+
+fn ext_of(p: &str) -> String {
+    Path::new(p).extension().map_or(String::new(), |e| e.to_string_lossy().to_lowercase())
+}
+
+fn paths_of(sh: &Shared, m: &Value) -> Vec<String> {
+    let all: Vec<String> = match m["paths"].as_array() {
+        Some(a) => a.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
+        None => m["path"].as_str().map(|p| vec![p.to_string()]).unwrap_or_default(),
+    };
+    all.into_iter().filter(|p| allowed(sh, p)).collect()
+}
+
 fn pos_file() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("plan-search").join("window.json"))
 }
@@ -331,7 +368,9 @@ fn start_scan(sh: &Arc<Shared>, proxy: &EventLoopProxy<UserEvent>) {
             had_cache = n > 0;
             js(&proxy, json!({"t": "ready", "n": n, "cached": true}));
         }
+        let t0 = Instant::now();
         let es = scan(&roots);
+        log(&format!("scan: {} folders in {} ms (cache {})", es.len(), t0.elapsed().as_millis(), had_cache));
         if es.is_empty() && had_cache {
             let n = sh.entries.lock().unwrap().as_ref().map_or(0, |e| e.len());
             js(&proxy, json!({"t": "ready", "n": n, "stale": true}));
@@ -420,6 +459,7 @@ fn run_update(sh: Arc<Shared>, proxy: EventLoopProxy<UserEvent>) {
     let ok = std::fs::create_dir_all(&dir).is_ok()
         && curl(&["-sL", "--fail", "--max-time", "300", "-o", &dest.to_string_lossy(), &url]).is_some();
     if !ok {
+        log(&format!("update {version}: download failed"));
         return fail(&proxy);
     }
     if !digest.is_empty() {
@@ -433,12 +473,14 @@ fn run_update(sh: Arc<Shared>, proxy: EventLoopProxy<UserEvent>) {
             .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().nth(1).map(|l| l.replace(' ', "").to_ascii_lowercase()));
         if got.as_deref() != Some(digest.to_ascii_lowercase().as_str()) {
             let _ = std::fs::remove_file(&dest);
+            log(&format!("update {version}: SHA-256 mismatch"));
             return fail(&proxy);
         }
     }
     if std::process::Command::new(&dest).args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RELAUNCH=1"]).spawn().is_ok() {
         let _ = proxy.send_event(UserEvent::Quit);
     } else {
+        log(&format!("update {version}: installer did not start"));
         fail(&proxy);
     }
 }
@@ -610,6 +652,14 @@ fn handle_ipc(sh: &Arc<Shared>, proxy: &EventLoopProxy<UserEvent>, dlg: bool, bo
             let (sh, proxy) = (sh.clone(), proxy.clone());
             std::thread::spawn(move || run_update(sh, proxy));
         }
+        "openlog" => {
+            if let Some(f) = log_file().filter(|f| f.is_file()) {
+                use std::os::windows::process::CommandExt;
+                let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", f.display())).spawn();
+            } else {
+                reply(proxy, dlg, json!({"t": "nolog"}));
+            }
+        }
         "reveal" => {
             let p = s("path");
             if allowed(sh, &p) {
@@ -618,13 +668,13 @@ fn handle_ipc(sh: &Arc<Shared>, proxy: &EventLoopProxy<UserEvent>, dlg: bool, bo
             }
         }
         "clip" => {
-            let p = s("path");
-            if allowed(sh, &p) {
+            let ps = paths_of(sh, &m);
+            if !ps.is_empty() {
                 std::thread::spawn(move || {
                     use std::os::windows::process::CommandExt;
                     let _ = std::process::Command::new("powershell.exe")
-                        .args(["-NoProfile", "-NonInteractive", "-Command", "Set-Clipboard -LiteralPath $env:FS_PATH"])
-                        .env("FS_PATH", p)
+                        .args(["-NoProfile", "-NonInteractive", "-Command", "Set-Clipboard -LiteralPath ($env:FS_PATH -split '\\|')"])
+                        .env("FS_PATH", ps.join("|"))
                         .creation_flags(0x0800_0000)
                         .status();
                 });
@@ -642,9 +692,9 @@ fn handle_ipc(sh: &Arc<Shared>, proxy: &EventLoopProxy<UserEvent>, dlg: bool, bo
             });
         }
         "drag" => {
-            let p = s("path");
-            if allowed(sh, &p) {
-                let _ = proxy.send_event(UserEvent::Drag(p));
+            let ps = paths_of(sh, &m);
+            if !ps.is_empty() {
+                let _ = proxy.send_event(UserEvent::Drag(ps));
             }
         }
         "wide" => {
@@ -714,7 +764,12 @@ fn find_gs() -> Option<PathBuf> {
     None
 }
 
-fn convert_tiff(path: &str) -> Option<Vec<u8>> {
+fn query_num(uri: &wry::http::Uri, key: &str) -> u32 {
+    let pre = format!("{key}=");
+    uri.query().and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix(pre.as_str()))).and_then(|v| v.parse().ok()).unwrap_or(0)
+}
+
+fn convert_tiff(path: &str, page: u32) -> Option<(Vec<u8>, u32)> {
     use std::hash::{Hash, Hasher};
     use std::os::windows::process::CommandExt;
     let md = std::fs::metadata(path).ok()?;
@@ -722,17 +777,28 @@ fn convert_tiff(path: &str) -> Option<Vec<u8>> {
     (path, md.len(), md.modified().ok()).hash(&mut h);
     let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("plan-search").join("cache");
     std::fs::create_dir_all(&dir).ok()?;
-    let out = dir.join(format!("{:016x}.png", h.finish()));
-    if let Some(b) = std::fs::read(&out).ok().filter(|b| !b.is_empty()) {
-        return Some(b);
+    let out = dir.join(format!("{:016x}_{page}.png", h.finish()));
+    let cnt = dir.join(format!("{:016x}_{page}.png.n", h.finish()));
+    let read = |out: &Path, cnt: &Path| -> Option<(Vec<u8>, u32)> {
+        let b = std::fs::read(out).ok().filter(|b| !b.is_empty())?;
+        let n = std::fs::read_to_string(cnt).ok()?.trim().parse().ok()?;
+        Some((b, n))
+    };
+    if let Some(r) = read(&out, &cnt) {
+        return Some(r);
     }
     let _g = CONVERT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let script = "$ErrorActionPreference='Stop';Add-Type -AssemblyName System.Drawing;\
-        $i=[System.Drawing.Image]::FromFile($env:FS_IN);try{$i.Save($env:FS_OUT,[System.Drawing.Imaging.ImageFormat]::Png)}finally{$i.Dispose()}";
+        $i=[System.Drawing.Image]::FromFile($env:FS_IN);try{\
+        $d=[System.Drawing.Imaging.FrameDimension]::Page;$c=$i.GetFrameCount($d);\
+        [System.IO.File]::WriteAllText($env:FS_OUT+'.n',[string]$c);\
+        $i.SelectActiveFrame($d,[Math]::Min([int]$env:FS_PAGE,$c-1))|Out-Null;\
+        $i.Save($env:FS_OUT,[System.Drawing.Imaging.ImageFormat]::Png)}finally{$i.Dispose()}";
     let mut child = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .env("FS_IN", path)
         .env("FS_OUT", &out)
+        .env("FS_PAGE", page.to_string())
         .creation_flags(0x0800_0000)
         .spawn()
         .ok()?;
@@ -748,7 +814,7 @@ fn convert_tiff(path: &str) -> Option<Vec<u8>> {
             None => std::thread::sleep(Duration::from_millis(100)),
         }
     }
-    std::fs::read(&out).ok().filter(|b| !b.is_empty())
+    read(&out, &cnt)
 }
 
 fn render_eps(path: &str) -> Option<Vec<u8>> {
@@ -932,21 +998,22 @@ fn build_view(ctx: &mut WebContext, window: &tao::window::Window, sh: &Arc<Share
                 std::thread::spawn(move || {
                     let (status, body) = match ok.then(|| convert_office(&p)).flatten() {
                         Some(pdf) => (200, pdf),
-                        None if ok => (501, Vec::new()),
+                        None if ok => { log(&format!("convert failed: .{}", ext_of(&p))); (501, Vec::new()) }
                         None => (403, Vec::new()),
                     };
                     responder.respond(Response::builder().status(status).header("Content-Type", "application/pdf").body(Cow::Owned(body)).unwrap());
                 });
             } else if req.uri().path() == "/tiff" {
                 let p = file_param(req.uri());
+                let page = query_num(req.uri(), "n");
                 let ok = allowed(&sh_p, &p);
                 std::thread::spawn(move || {
-                    let (status, body) = match ok.then(|| convert_tiff(&p)).flatten() {
-                        Some(png) => (200, png),
-                        None if ok => (501, Vec::new()),
-                        None => (403, Vec::new()),
+                    let (status, body, pages) = match ok.then(|| convert_tiff(&p, page)).flatten() {
+                        Some((png, n)) => (200, png, n),
+                        None if ok => { log("tiff convert failed"); (501, Vec::new(), 0) }
+                        None => (403, Vec::new(), 0),
                     };
-                    responder.respond(Response::builder().status(status).header("Content-Type", "image/png").body(Cow::Owned(body)).unwrap());
+                    responder.respond(Response::builder().status(status).header("Content-Type", "image/png").header("X-Pages", pages.to_string()).body(Cow::Owned(body)).unwrap());
                 });
             } else if req.uri().path() == "/render" {
                 let p = file_param(req.uri());
@@ -997,6 +1064,8 @@ fn main() {
     if !single_instance(proxy.clone()) {
         return;
     }
+    std::panic::set_hook(Box::new(|i| log(&format!("panic: {i}"))));
+    log(&format!("start v{}", env!("CARGO_PKG_VERSION")));
 
     let (mon_w, mon_h, scale) = event_loop.primary_monitor().map_or((1600.0, 900.0, 1.0), |m| {
         (m.size().width as f64 / m.scale_factor(), m.size().height as f64 / m.scale_factor(), m.scale_factor())
@@ -1099,7 +1168,7 @@ fn main() {
             Event::UserEvent(UserEvent::Drag(p)) => {
                 let _ = drag::start_drag(
                     &window,
-                    drag::DragItem::Files(vec![PathBuf::from(p)]),
+                    drag::DragItem::Files(p.into_iter().map(PathBuf::from).collect()),
                     drag::Image::Raw(DRAG_ICON.to_vec()),
                     |_, _| {},
                     Default::default(),
@@ -1123,4 +1192,38 @@ fn main() {
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_ignores_width_case_and_kabu() {
+        assert_eq!(normalize("ＡＢＣ"), normalize("abc"));
+        assert_eq!(normalize("㈱テスト"), normalize("テスト"));
+        assert_eq!(tokens("  Ａ1   b2 ").len(), 2);
+    }
+
+    #[test]
+    fn newer_compares_numerically() {
+        assert!(newer("0.4.1", "0.4.0"));
+        assert!(newer("v0.10.0", "0.9.9"));
+        assert!(!newer("0.4.0", "0.4.0"));
+        assert!(!newer("0.3.9", "0.4.0"));
+    }
+
+    #[test]
+    fn query_params_are_decoded() {
+        let u: wry::http::Uri = "http://app.localhost/tiff?p=C%3A%5Ca%20b.tif&n=2".parse().unwrap();
+        assert_eq!(file_param(&u), r"C:\a b.tif");
+        assert_eq!(query_num(&u, "n"), 2);
+        assert_eq!(query_num(&u, "missing"), 0);
+    }
+
+    #[test]
+    fn ext_is_lowercase_without_dot() {
+        assert_eq!(ext_of(r"C:\x\Plan.XLSX"), "xlsx");
+        assert_eq!(ext_of(r"C:\x\noext"), "");
+    }
 }

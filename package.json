@@ -1,5 +1,11 @@
 {
   "private": true,
-  "scripts": { "build:ui": "esbuild ui/app.ts ui/dlg.ts --bundle --minify --format=iife --target=es2020 --outdir=ui" },
-  "devDependencies": { "esbuild": "^0.25.0", "typescript": "^5" }
+  "scripts": {
+    "build:ui": "esbuild ui/app.ts ui/dlg.ts --bundle --minify --format=iife --target=es2020 --outdir=ui",
+    "test": "node --test test/*.test.ts && cargo test"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5"
+  }
 }

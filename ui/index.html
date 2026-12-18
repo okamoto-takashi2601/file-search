@@ -39,6 +39,7 @@ button.ic svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:
 #viewbar button:last-child{border-radius:0 4px 4px 0}
 #viewbar button.on{background:#2f6fe0;border-color:#1a5fd0;color:#fff}
 #files li.d{flex-direction:row;align-items:center;gap:6px;background:#f6f8fc;font-weight:bold;color:#445}
+#files li.multi{background:#e4eeff;box-shadow:inset 3px 0 0 #2f6fe0}
 #files li.d.sel{background:#d6e6ff}
 #files li.d .car{width:12px;font-size:11px;color:#667}
 #files li.d .m{font-weight:normal}
@@ -46,6 +47,10 @@ button.ic svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:
 #files .n{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #files .m{color:#888;font-size:12px;white-space:nowrap}
 #preview{flex:1;display:flex;flex-direction:column;min-height:0;border-right:0}
+#pager{display:flex;align-items:center;gap:4px;font-size:12px;color:#555}
+#pager[hidden]{display:none}
+#pager button{font:inherit;padding:1px 8px;border:1px solid #aaa;background:#fafafa;border-radius:4px;cursor:pointer}
+#pager button:disabled{opacity:.4;cursor:default}
 #pvhead{display:flex;gap:10px;align-items:center;padding:6px 10px;background:#fff;border-bottom:1px solid #d8d8d8}
 #pvname{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:bold}
 #openfile{font:inherit;padding:5px 14px;border:1px solid #1a5fd0;background:#2f6fe0;color:#fff;border-radius:4px;cursor:pointer}
@@ -105,7 +110,7 @@ body.compact #s1{width:100%;border-right:0}
   <ul class="list" id="files" tabindex="0"></ul>
 </section>
 <section class="sec" id="preview">
-  <div id="pvhead"><span id="pvname"></span><button id="openfile" hidden data-i18n="open"></button></div>
+  <div id="pvhead"><span id="pvname"></span><span id="pager" hidden><button id="pprev">◀</button><span id="ppos"></span><button id="pnext">▶</button></span><button id="openfile" hidden data-i18n="open"></button></div>
   <div id="pv"><canvas id="cv" class="hide"></canvas><iframe id="frame" class="hide"></iframe><img id="img" class="hide"><pre id="txt" class="hide"></pre><div id="msg" class="msg hide"></div></div>
 </section>
 <div id="tm" class="hide"><div class="tbox"><div class="th" id="tmtitle"></div><div class="tb"><button id="tall"></button><button id="tnone"></button></div><div id="tlist"></div><div class="tf"><button id="tclose"></button></div></div></div>

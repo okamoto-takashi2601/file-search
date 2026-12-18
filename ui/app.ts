@@ -213,7 +213,25 @@ function toggleDir(open?: boolean) {
   return true;
 }
 
-function pick(f: FileItem) {
+let multi = new Set<string>();
+const paintMulti = () => rowEls.forEach((el, k) => el.classList.toggle('multi', multi.size > 1 && multi.has(k)));
+function clearMulti() { if (multi.size) { multi = new Set(); paintMulti(); } }
+function multiClick(f: FileItem, e: MouseEvent) {
+  const files = rowsView.filter((r): r is Extract<Row, { dir: false }> => !r.dir);
+  if (e.shiftKey && selFile) {
+    const a = files.findIndex((r) => r.f.p === selFile);
+    const b = files.findIndex((r) => r.f.p === f.p);
+    if (a >= 0 && b >= 0) multi = new Set(files.slice(Math.min(a, b), Math.max(a, b) + 1).map((r) => r.f.p));
+  } else {
+    if (!multi.size && selFile) multi.add(selFile);
+    if (multi.has(f.p)) multi.delete(f.p); else multi.add(f.p);
+  }
+  paintMulti();
+  if (!e.shiftKey && multi.has(f.p)) pick(f, true);
+}
+
+function pick(f: FileItem, keepMulti = false) {
+  if (!keepMulti) clearMulti();
   const prev = curKey();
   selFile = f.p;
   selDir = '';
@@ -244,9 +262,18 @@ $('files').addEventListener('scroll', hideCtx);
 
 function wireRow(li: HTMLElement, path: string, isDir: boolean, extra: [string, () => void][] = []) {
   li.draggable = true;
-  li.addEventListener('dragstart', (e) => { e.preventDefault(); send({ cmd: 'drag', path }); });
+  const group = () => (!isDir && multi.size > 1 && multi.has(path) ? [...multi] : null);
+  li.addEventListener('dragstart', (e) => { e.preventDefault(); const g = group(); send(g ? { cmd: 'drag', paths: g } : { cmd: 'drag', path }); });
   li.addEventListener('contextmenu', (e) => {
     e.preventDefault();
+    const g = group();
+    if (g) {
+      showCtx(e.clientX, e.clientY, [
+        [t('ctxCopyN', { n: g.length }), () => send({ cmd: 'clip', paths: g })],
+        [t('ctxCopyPathN', { n: g.length }), () => send({ cmd: 'cliptext', text: g.join('\r\n') })],
+      ]);
+      return;
+    }
     const items: [string, () => void][] = isDir
       ? [[t('openFolder'), () => send({ cmd: 'open', path })]]
       : [[t('open'), () => send({ cmd: 'openfile', path })], [t('ctxReveal'), () => send({ cmd: 'reveal', path })]];
@@ -422,10 +449,14 @@ function renderFiles() {
       li.innerHTML = '<span class="n"></span><span class="m"></span>';
       highlight(li.children[0] as HTMLElement, tree ? base(f.r) : f.r, fileQ);
       (li.children[1] as HTMLElement).textContent = `${fmtSize(f.s)}  ${fmtDate(f.m)}`;
-      li.addEventListener('click', () => { pick(f); $('files').focus(); });
+      li.addEventListener('click', (e) => {
+        if (e.ctrlKey || e.shiftKey) multiClick(f, e); else pick(f);
+        $('files').focus();
+      });
       li.addEventListener('dblclick', () => send({ cmd: 'openfile', path: f.p }));
       wireRow(li, f.p, false);
       rowEls.set(f.p, li);
+      if (multi.size > 1 && multi.has(f.p)) li.classList.add('multi');
     }
     ul.append(li);
     if (li.classList.contains('sel')) li.scrollIntoView({ block: 'nearest' });
@@ -479,8 +510,32 @@ function epsHelp() {
   showOnly('msg');
 }
 
+let tifPage = 0;
+let tifPages = 1;
+let tifUrl = '';
+async function loadTif(f: FileItem, page: number, token: number, fail: () => void) {
+  const res = await fetch('/tiff?p=' + encodeURIComponent(f.p) + '&n=' + page);
+  if (token !== pvToken) return;
+  if (!res.ok) return fail();
+  tifPages = Number(res.headers.get('X-Pages')) || 1;
+  tifPage = Math.min(page, tifPages - 1);
+  const blob = await res.blob();
+  if (token !== pvToken) return;
+  if (tifUrl) URL.revokeObjectURL(tifUrl);
+  tifUrl = URL.createObjectURL(blob);
+  $<HTMLImageElement>('img').src = tifUrl;
+  showOnly('img');
+  $('pager').hidden = tifPages < 2;
+  $('ppos').textContent = `${tifPage + 1} / ${tifPages}`;
+  $<HTMLButtonElement>('pprev').disabled = tifPage <= 0;
+  $<HTMLButtonElement>('pnext').disabled = tifPage >= tifPages - 1;
+  $('pprev').onclick = () => loadTif(f, tifPage - 1, token, fail);
+  $('pnext').onclick = () => loadTif(f, tifPage + 1, token, fail);
+}
+
 async function preview(f: FileItem) {
   const token = ++pvToken;
+  $('pager').hidden = true;
   const ext = (f.p.split('.').pop() || '').toLowerCase();
   const name = f.p.split('\\').pop()!;
   $('pvname').textContent = name;
@@ -522,10 +577,7 @@ async function preview(f: FileItem) {
       img.src = '/render?p=' + encodeURIComponent(f.p);
       showOnly('img');
     } else if (ext === 'tif' || ext === 'tiff') {
-      const img = $<HTMLImageElement>('img');
-      img.onerror = () => { if (token === pvToken) msg(t('noPreview', { ext })); };
-      img.src = '/tiff?p=' + encodeURIComponent(f.p);
-      showOnly('img');
+      await loadTif(f, 0, token, () => msg(t('noPreview', { ext })));
     } else if (['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'svg'].includes(ext)) {
       $<HTMLImageElement>('img').src = enc(f.p);
       showOnly('img');
@@ -682,10 +734,19 @@ q.addEventListener('input', () => {
   clearTimeout(filterTimer);
   filterTimer = window.setTimeout(() => ready && doSearch(), 150);
 });
+let zoomLevel = Number(localStorage.getItem('fsZoom')) || 1;
+function setZoom(z: number) {
+  zoomLevel = Math.min(1.6, Math.max(0.8, Math.round(z * 10) / 10));
+  (document.documentElement.style as CSSStyleDeclaration & { zoom: string }).zoom = String(zoomLevel);
+  localStorage.setItem('fsZoom', String(zoomLevel));
+}
+setZoom(zoomLevel);
+
 document.addEventListener('keydown', (e) => {
   if (!e.ctrlKey || e.altKey || e.metaKey) return;
   const k = e.key.toLowerCase();
-  if (k === 'f') { e.preventDefault(); q.focus(); q.select(); }
+  if (k === '=' || k === '+' || k === '-' || k === '0') { e.preventDefault(); setZoom(k === '0' ? 1 : zoomLevel + (k === '-' ? -0.1 : 0.1)); }
+  else if (k === 'f') { e.preventDefault(); q.focus(); q.select(); }
   else if (k === 'l') {
     const p = selFile || folders[selFolder]?.path;
     if (p) { e.preventDefault(); send({ cmd: 'cliptext', text: p }); }
@@ -791,6 +852,12 @@ $('files').addEventListener('keydown', (e) => {
   else if (e.key === 'Enter' && selDir) { e.preventDefault(); toggleDir(); }
   else if (e.key === 'ArrowRight' && selDir) { e.preventDefault(); toggleDir(true); }
   else if (e.key === 'ArrowLeft' && selDir && toggleDir(false)) e.preventDefault();
+  else if (e.key === 'Escape' && multi.size) { e.preventDefault(); clearMulti(); }
+  else if (e.ctrlKey && e.key.toLowerCase() === 'a') {
+    e.preventDefault();
+    multi = new Set(rowsView.flatMap((r) => (r.dir ? [] : [r.f.p])));
+    paintMulti();
+  }
   else if (e.key === 'ArrowLeft' || e.key === 'Escape') { e.preventDefault(); $('folders').focus(); }
 });
 

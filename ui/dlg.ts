@@ -83,6 +83,8 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); }
   if (m.t === 'init') {
     if (isLang(m.lang)) setLang(m.lang);
     apply();
+  } else if (m.t === 'nolog') {
+    alert(t('noLog'));
   } else if (m.t === 'settings') {
     setRoots = m.roots;
     versionStr = m.version;
@@ -111,6 +113,7 @@ if (page === 'manual') {
     setRoots.push({ name: '', path: '', kind: 'direct', enabled: true, exists: true });
     renderRoots();
   });
+  $('openlog').addEventListener('click', (e) => { e.preventDefault(); send({ cmd: 'openlog' }); });
   $('shortcut').addEventListener('click', () => { $('scmsg').textContent = ''; send({ cmd: 'shortcut' }); });
   $('defaults').addEventListener('click', () => send({ cmd: 'defaults' }));
   $('cancel').addEventListener('click', close);
