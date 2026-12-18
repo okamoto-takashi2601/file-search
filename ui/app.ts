@@ -2,6 +2,8 @@ import { loadScene } from './mk5.ts';
 import { Viewer } from './render.ts';
 import { parseArdScene } from './ard.ts';
 import { parseDxf } from './dxf.ts';
+import { emlDoc, parseEml } from './eml.ts';
+import { parseSmo } from './smo.ts';
 import { NAMES, detectLang, getLang, isLang, setLang, t } from './i18n.ts';
 
 type Folder = { tag: string; name: string; path: string; c: number; file: [number, number] | null };
@@ -17,7 +19,6 @@ let fileheadFn: () => string = () => t('fileHint');
 const setStatus = (fn: () => string) => { statusFn = fn; $('status').textContent = fn(); };
 const setFilehead = (fn: () => string) => { fileheadFn = fn; $('filehead').textContent = fn(); };
 const renderMt = () => { $('mt').textContent = folders[selFolder] ? niceLabel(folders[selFolder]) : t('noFolder'); };
-const ICON_OPEN = '<svg viewBox="0 0 24 24"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.2 10H20a2 2 0 0 1 1.9 2.6l-1.6 5A2 2 0 0 1 18.4 19H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.7.9l.8 1.2a2 2 0 0 0 1.6.9H18a2 2 0 0 1 2 2v2"/></svg>';
 
 let ready = false;
 let folders: Folder[] = [];
@@ -26,6 +27,8 @@ let seq = 0;
 let savedRoots: Root[] = [];
 let files: FileItem[] = [];
 let selFile = '';
+let selDir = '';
+let rowsView: Row[] = [];
 let browsing = false;
 let treeDir = '';
 let browseTimer = 0;
@@ -40,18 +43,65 @@ const fmtSize = (n: number) => (n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' 
 const fmtDate = (t: number) => (t ? new Date(t * 1000).toISOString().slice(0, 10) : '');
 const niceLabel = (f: Folder) => `${f.tag} ${f.name}`;
 
+const loadList = (k: string): string[] => { try { return JSON.parse(localStorage.getItem(k) || '[]'); } catch { return []; } };
+let pins = loadList('fsPins');
+let recents = loadList('fsRecent');
+const topList = () => [...pins, ...recents.filter((p) => !pins.includes(p))];
+const doSearch = () => send({ cmd: 'search', q: q.value, top: topList() });
+function togglePin(path: string) {
+  pins = pins.includes(path) ? pins.filter((p) => p !== path) : [...pins, path];
+  localStorage.setItem('fsPins', JSON.stringify(pins));
+  doSearch();
+}
+
+const fold = (c: string) => c.normalize('NFKC').toLowerCase();
+
+function highlight(el: HTMLElement, name: string, query: string) {
+  const toks = query.replace(/㈱/g, '').split(/\s+/).filter(Boolean).map(fold);
+  if (!toks.length) { el.textContent = name; return; }
+  let flat = '';
+  const owner: number[] = [];
+  [...name].forEach((c, i) => { for (const ch of fold(c)) { flat += ch; owner.push(i); } });
+  const hit = new Set<number>();
+  for (const tk of toks) {
+    for (let at = flat.indexOf(tk); at >= 0; at = flat.indexOf(tk, at + 1)) for (let k = 0; k < tk.length; k++) hit.add(owner[at + k]);
+  }
+  el.textContent = '';
+  let run = '';
+  let on = false;
+  const flush = () => {
+    if (!run) return;
+    if (on) { const m = document.createElement('mark'); m.textContent = run; el.append(m); } else el.append(run);
+    run = '';
+  };
+  [...name].forEach((c, i) => {
+    const h = hit.has(i);
+    if (h !== on) { flush(); on = h; }
+    run += c;
+  });
+  flush();
+}
+
 function renderFolders() {
   const ul = $('folders');
   ul.textContent = '';
+  const qv = q.value;
   folders.forEach((f, i) => {
     const li = document.createElement('li');
-    li.innerHTML = `<div class="row"><div class="label"><span class="tag c${f.c}"></span><div class="nm"></div></div>
-      <button class="ic" title="${t('openFolder')}">${ICON_OPEN}</button></div>`;
+    li.innerHTML = `<div class="row"><div class="label"><span class="tag c${f.c}"></span><div class="nm"></div></div></div>`;
     (li.querySelector('.tag') as HTMLElement).textContent = f.tag;
-    (li.querySelector('.nm') as HTMLElement).textContent = f.name;
+    highlight(li.querySelector('.nm') as HTMLElement, f.name, qv);
+    const pinned = pins.includes(f.path);
+    if (pinned) {
+      const st = document.createElement('span');
+      st.className = 'pin';
+      st.textContent = '★';
+      li.querySelector('.label')!.prepend(st);
+    }
+    wireRow(li, f.path, !f.file, [[pinned ? t('unpin') : t('pin'), () => togglePin(f.path)]]);
     li.addEventListener('click', () => { selectFolder(i); $('folders').focus(); });
-    li.addEventListener('dblclick', () => $('mq').focus());
-    li.querySelector('button')!.addEventListener('click', (e) => { e.stopPropagation(); send({ cmd: f.file ? 'reveal' : 'open', path: f.path }); });
+    li.addEventListener('dblclick', () => send({ cmd: f.file ? 'openfile' : 'open', path: f.path }));
+    if (i === selFolder) li.classList.add('sel');
     ul.append(li);
   });
 }
@@ -63,7 +113,16 @@ function selectFolder(i: number) {
     li.classList.toggle('sel', k === i);
     if (k === i) li.scrollIntoView({ block: 'nearest' });
   });
+  if (document.body.classList.contains('compact')) {
+    document.body.classList.remove('compact');
+    fitWindow();
+  }
   if (changed) {
+    const p = folders[i]?.path;
+    if (p) {
+      recents = [p, ...recents.filter((r) => r !== p)].slice(0, 5);
+      localStorage.setItem('fsRecent', JSON.stringify(recents));
+    }
     resetFiles();
     $<HTMLInputElement>('mq').value = '';
     browseTimer = window.setTimeout(() => searchFiles('', true), 120);
@@ -77,6 +136,7 @@ function resetFiles() {
   send({ cmd: 'cancel' });
   files = [];
   selFile = '';
+  selDir = '';
   openState.clear();
   renderFiles();
   clearPreview();
@@ -91,6 +151,7 @@ function searchFiles(q: string, browse = false) {
   seq++;
   files = [];
   selFile = '';
+  selDir = '';
   openState.clear();
   renderFiles();
   clearPreview();
@@ -105,6 +166,7 @@ function showSingle(f: Folder) {
   seq++;
   send({ cmd: 'cancel' });
   selFile = '';
+  selDir = '';
   openState.clear();
   files = [{ p: f.path, r: f.name, s: f.file![0], m: f.file![1] }];
   treeDir = f.path;
@@ -114,21 +176,46 @@ function showSingle(f: Folder) {
   pick(files[0]);
 }
 
+const DK = '\u0001';
+const curKey = () => selFile || (selDir ? DK + selDir : '');
+const curIndex = () => rowsView.findIndex((r) => (r.dir ? r.path === selDir : r.f.p === selFile));
+
+function mark(prev: string, next: string) {
+  rowEls.get(prev)?.classList.remove('sel');
+  const el = rowEls.get(next);
+  el?.classList.add('sel');
+  el?.scrollIntoView({ block: 'nearest' });
+  return !!el;
+}
+
+function selectRow(r: Row) {
+  if (!r.dir) return pick(r.f);
+  const prev = curKey();
+  selFile = '';
+  selDir = r.path;
+  if (!mark(prev, DK + r.path)) renderFiles();
+  clearPreview();
+}
+
 function moveFile(d: number) {
-  const k = ordered.findIndex((f) => f.p === selFile);
-  const n = Math.min(ordered.length - 1, Math.max(0, k + d));
-  if (ordered[n] && ordered[n].p !== selFile) pick(ordered[n]);
+  const k = curIndex();
+  const n = Math.min(rowsView.length - 1, Math.max(0, k + d));
+  if (rowsView[n] && n !== k) selectRow(rowsView[n]);
+}
+
+function toggleDir(open?: boolean) {
+  const r = rowsView[curIndex()];
+  if (!r || !r.dir || (open !== undefined && open === r.open)) return false;
+  openState.set(r.path, !r.open);
+  renderFiles();
+  return true;
 }
 
 function pick(f: FileItem) {
-  const prev = rowEls.get(selFile);
-  const next = rowEls.get(f.p);
+  const prev = curKey();
   selFile = f.p;
-  if (next) {
-    prev?.classList.remove('sel');
-    next.classList.add('sel');
-    next.scrollIntoView({ block: 'nearest' });
-  } else renderFiles();
+  selDir = '';
+  if (!mark(prev, f.p)) renderFiles();
   preview(f);
 }
 
@@ -153,7 +240,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideCtx();
 window.addEventListener('blur', hideCtx);
 $('files').addEventListener('scroll', hideCtx);
 
-function wireRow(li: HTMLElement, path: string, isDir: boolean) {
+function wireRow(li: HTMLElement, path: string, isDir: boolean, extra: [string, () => void][] = []) {
   li.draggable = true;
   li.addEventListener('dragstart', (e) => { e.preventDefault(); send({ cmd: 'drag', path }); });
   li.addEventListener('contextmenu', (e) => {
@@ -163,13 +250,14 @@ function wireRow(li: HTMLElement, path: string, isDir: boolean) {
       : [[t('open'), () => send({ cmd: 'openfile', path })], [t('ctxReveal'), () => send({ cmd: 'reveal', path })]];
     items.push([t('ctxCopy'), () => send({ cmd: 'clip', path })]);
     items.push([t('ctxCopyPath'), () => send({ cmd: 'cliptext', text: path })]);
+    items.push(...extra);
     showCtx(e.clientX, e.clientY, items);
   });
 }
 
 function buildRows(): Row[] {
   const root: Node = { dirs: new Map(), files: [], n: 0 };
-  for (const f of files) {
+  for (const f of shown()) {
     let node = root;
     for (const d of f.r.split(/[\\/]/).slice(0, -1)) {
       let c = node.dirs.get(d);
@@ -187,7 +275,7 @@ function buildRows(): Row[] {
       rows.push({ dir: true, path, name, depth, count: c.n, open });
       if (open) walk(c, path, depth + 1);
     }
-    for (const f of node.files.sort((x, y) => base(x.r).localeCompare(base(y.r)))) rows.push({ dir: false, f, depth });
+    for (const f of node.files.sort((x, y) => fileCmp(x, y, true))) rows.push({ dir: false, f, depth });
   };
   walk(root, '', 0);
   return rows;
@@ -195,14 +283,114 @@ function buildRows(): Row[] {
 
 const rowEls = new Map<string, HTMLElement>();
 
+let sortMode = localStorage.getItem('fsSort') || 'name';
+function fileCmp(a: FileItem, b: FileItem, byBase: boolean) {
+  const byName = byBase ? base(a.r).localeCompare(base(b.r)) : a.r.localeCompare(b.r);
+  if (sortMode === 'new') return b.m - a.m || byName;
+  if (sortMode === 'old') return a.m - b.m || byName;
+  if (sortMode === 'big') return b.s - a.s || byName;
+  return byName;
+}
+
+function fillSort() {
+  const sel = $<HTMLSelectElement>('sortsel');
+  sel.innerHTML = '';
+  for (const k of ['name', 'new', 'old', 'big']) {
+    const o = document.createElement('option');
+    o.value = k;
+    o.textContent = t('sort_' + k);
+    sel.append(o);
+  }
+  sel.value = sortMode;
+}
+$('sortsel').addEventListener('change', () => {
+  sortMode = $<HTMLSelectElement>('sortsel').value;
+  localStorage.setItem('fsSort', sortMode);
+  renderFiles();
+  $('files').focus();
+});
+
+const extOf = (r: string) => {
+  const b = base(r);
+  const i = b.lastIndexOf('.');
+  return i > 0 ? b.slice(i + 1).toLowerCase() : '';
+};
+const hiddenExt = new Set<string>(JSON.parse(localStorage.getItem('fsHide') || '[]'));
+const shown = () => (hiddenExt.size ? files.filter((f) => !hiddenExt.has(extOf(f.r))) : files);
+
+function updateFtype() {
+  const b = $('ftype');
+  b.textContent = t('fType');
+  b.classList.toggle('on', files.some((f) => hiddenExt.has(extOf(f.r))));
+}
+
+function renderTypes() {
+  const counts = new Map<string, number>();
+  for (const f of files) counts.set(extOf(f.r), (counts.get(extOf(f.r)) ?? 0) + 1);
+  const box = $('tlist');
+  box.textContent = '';
+  [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).forEach(([ext, n]) => {
+    const lb = document.createElement('label');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = !hiddenExt.has(ext);
+    cb.dataset.ext = ext;
+    cb.onchange = () => { cb.checked ? hiddenExt.delete(ext) : hiddenExt.add(ext); applyTypes(); };
+    const nm = document.createElement('span');
+    nm.textContent = ext ? '.' + ext : t('noExt');
+    const c = document.createElement('span');
+    c.className = 'c';
+    c.textContent = String(n);
+    lb.append(cb, nm, c);
+    box.append(lb);
+  });
+}
+
+function applyTypes() {
+  localStorage.setItem('fsHide', JSON.stringify([...hiddenExt]));
+  renderFiles();
+  if (selFile && !ordered.some((f) => f.p === selFile)) { selFile = ''; clearPreview(); }
+}
+
+function closeTypes() {
+  $('tm').classList.add('hide');
+  $('files').focus();
+}
+
+$('ftype').addEventListener('click', () => {
+  $('tmtitle').textContent = t('fTypeTitle');
+  $('tall').textContent = t('fAll');
+  $('tnone').textContent = t('fNone');
+  $('tclose').textContent = t('close');
+  renderTypes();
+  $('tm').classList.remove('hide');
+  ($('tlist').querySelector('input') as HTMLElement | null)?.focus();
+});
+const setAll = (on: boolean) => {
+  $('tlist').querySelectorAll<HTMLInputElement>('input').forEach((cb) => {
+    cb.checked = on;
+    on ? hiddenExt.delete(cb.dataset.ext!) : hiddenExt.add(cb.dataset.ext!);
+  });
+  applyTypes();
+};
+$('tall').addEventListener('click', () => setAll(true));
+$('tnone').addEventListener('click', () => setAll(false));
+$('tclose').addEventListener('click', closeTypes);
+$('tm').addEventListener('mousedown', (e) => { if (e.target === $('tm')) closeTypes(); });
+document.addEventListener('keydown', (e) => {
+  if (!$('tm').classList.contains('hide') && (e.key === 'Escape' || (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)))) { e.preventDefault(); e.stopPropagation(); closeTypes(); }
+}, true);
+
 function renderFiles() {
   const tree = viewMode === 'tree';
   let rows: Row[];
   if (tree) rows = buildRows();
   else {
-    files.sort((a, b) => a.r.localeCompare(b.r));
-    rows = files.map((f) => ({ dir: false, f, depth: 0 }));
+    files.sort((a, b) => fileCmp(a, b, false));
+    rows = shown().map((f) => ({ dir: false, f, depth: 0 }));
   }
+  updateFtype();
+  rowsView = rows;
   ordered = rows.flatMap((r) => (r.dir ? [] : [r.f]));
   $('vlist').classList.toggle('on', !tree);
   $('vtree').classList.toggle('on', tree);
@@ -214,7 +402,8 @@ function renderFiles() {
     const li = document.createElement('li');
     li.style.paddingLeft = 10 + r.depth * 16 + 'px';
     if (r.dir) {
-      li.className = 'd';
+      li.className = 'd' + (r.path === selDir ? ' sel' : '');
+      rowEls.set(DK + r.path, li);
       li.innerHTML = '<span class="car"></span><span class="n"></span><span class="m"></span>';
       (li.children[0] as HTMLElement).textContent = r.open ? '▾' : '▸';
       (li.children[1] as HTMLElement).textContent = r.name;
@@ -237,7 +426,7 @@ function renderFiles() {
       rowEls.set(f.p, li);
     }
     ul.append(li);
-    if (!r.dir && r.f.p === selFile) li.scrollIntoView({ block: 'nearest' });
+    if (li.classList.contains('sel')) li.scrollIntoView({ block: 'nearest' });
   }
 }
 
@@ -249,13 +438,24 @@ const setView = (v: 'list' | 'tree') => {
 $('vlist').addEventListener('click', () => { setView('list'); $('files').focus(); });
 $('vtree').addEventListener('click', () => { setView('tree'); $('files').focus(); });
 
+function resetFrame() {
+  const fr = $<HTMLIFrameElement>('frame');
+  fr.removeAttribute('srcdoc');
+  fr.removeAttribute('sandbox');
+  fr.src = 'about:blank';
+}
+
 function clearPreview() {
   pvToken++;
   for (const id of ['cv', 'frame', 'img', 'txt', 'msg']) $(id).classList.add('hide');
-  $<HTMLIFrameElement>('frame').src = 'about:blank';
+  resetFrame();
   $('pvname').textContent = t('preview');
   $<HTMLButtonElement>('openfile').hidden = true;
 }
+
+const openCurrent = () => { if (selFile) send({ cmd: 'openfile', path: selFile }); };
+$('pv').addEventListener('dblclick', (e) => { if (e.target !== $('cv')) openCurrent(); });
+$('pvname').addEventListener('dblclick', openCurrent);
 
 function showOnly(id: string) {
   for (const k of ['cv', 'frame', 'img', 'txt', 'msg']) $(k).classList.toggle('hide', k !== id);
@@ -286,9 +486,16 @@ async function preview(f: FileItem) {
   btn.hidden = false;
   btn.onclick = () => send({ cmd: 'openfile', path: f.p });
   const msg = (t: string) => { $('msg').textContent = t; showOnly('msg'); };
-  $<HTMLIFrameElement>('frame').src = 'about:blank';
+  resetFrame();
   try {
-    if (ext === 'pdf') {
+    if (ext === 'eml') {
+      const buf = await (await fetch(enc(f.p))).arrayBuffer();
+      if (token !== pvToken) return;
+      const fr = $<HTMLIFrameElement>('frame');
+      fr.setAttribute('sandbox', '');
+      fr.srcdoc = emlDoc(parseEml(buf), t('emlAtt'));
+      showOnly('frame');
+    } else if (ext === 'pdf') {
       $<HTMLIFrameElement>('frame').src = enc(f.p);
       showOnly('frame');
     } else if (['doc', 'docx', 'rtf', 'ppt', 'pptx', 'pps', 'ppsx', 'xls', 'xlsx', 'xlsm'].includes(ext)) {
@@ -338,6 +545,17 @@ async function preview(f: FileItem) {
       await new Promise(requestAnimationFrame);
       if (token !== pvToken) return;
       viewer.show(scene);
+    } else if (ext === 'smo') {
+      showOnly('cv');
+      const buf = await (await fetch(enc(f.p))).arrayBuffer();
+      if (token !== pvToken) return;
+      let text: string;
+      try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { text = new TextDecoder('shift_jis').decode(buf); }
+      const scene = parseSmo(text);
+      if (!scene) return msg(t('noPreview', { ext }));
+      await new Promise(requestAnimationFrame);
+      if (token !== pvToken) return;
+      viewer.show(scene);
     } else if (ext === 'dxf') {
       showOnly('cv');
       const buf = await (await fetch(enc(f.p))).arrayBuffer();
@@ -366,6 +584,11 @@ async function preview(f: FileItem) {
 
 
 let total = 0;
+let idxKind = '';
+const idxSuffix = () => (idxKind === 'cached' ? ' · ' + t('refreshing') : idxKind === 'stale' ? ' · ' + t('staleNote') : '');
+const rescan = () => { ready = false; send({ cmd: 'rescan' }); };
+$('refresh').addEventListener('click', rescan);
+document.addEventListener('keydown', (e) => { if (e.key === 'F5' || (e.ctrlKey && e.key.toLowerCase() === 'r')) { e.preventDefault(); rescan(); } });
 function showNoRoot() {
   $('warnmsg').textContent = t('noRoot');
   $('warnbtn').textContent = t('noRootBtn');
@@ -430,6 +653,8 @@ function applyLang() {
   $('status').textContent = statusFn();
   $('filehead').textContent = fileheadFn();
   renderMt();
+  updateFtype();
+  fillSort();
   if (!selFile) $('pvname').textContent = t('preview');
   renderInfo();
   renderFolders();
@@ -443,14 +668,41 @@ $('foot').addEventListener('click', () => send({ cmd: 'openDlg', kind: 'settings
 const q = $<HTMLInputElement>('q');
 q.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' || e.isComposing) return;
-  q.select();
   if (!ready) { setStatus(() => t('loading')); return; }
   if (!total) { showNoRoot(); return; }
-  send({ cmd: 'search', q: q.value });
+  if (!folders.length) { q.select(); return; }
+  clearTimeout(filterTimer);
+  if (selFolder < 0) selectFolder(0);
+  $('folders').focus();
+});
+let filterTimer = 0;
+q.addEventListener('input', () => {
+  clearTimeout(filterTimer);
+  filterTimer = window.setTimeout(() => ready && doSearch(), 150);
+});
+document.addEventListener('keydown', (e) => {
+  if (!e.ctrlKey || e.altKey || e.metaKey) return;
+  const k = e.key.toLowerCase();
+  if (k === 'f') { e.preventDefault(); q.focus(); q.select(); }
+  else if (k === 'l') {
+    const p = selFile || folders[selFolder]?.path;
+    if (p) { e.preventDefault(); send({ cmd: 'cliptext', text: p }); }
+  }
+});
+let lastSec = '';
+document.addEventListener('mousedown', (e) => { lastSec = (e.target as HTMLElement).closest('section')?.id ?? ''; }, true);
+document.addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || !(e.key.length === 1 || e.key === 'Process')) return;
+  const a = document.activeElement as HTMLElement | null;
+  if (a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || (a.tagName === 'BUTTON' && e.key === ' '))) return;
+  if (!$('tm').classList.contains('hide')) return;
+  const sec = a?.closest('section')?.id || lastSec;
+  if (sec === 's1') q.focus();
+  else if (sec === 's2') $('mq').focus();
 });
 $('warnbtn').addEventListener('click', () => send({ cmd: 'openDlg', kind: 'settings' }));
 q.addEventListener('click', () => q.select());
-q.addEventListener('keydown', (e) => { if (e.key === 'ArrowDown' && folders.length) { e.preventDefault(); $('folders').focus(); } });
+q.addEventListener('keydown', (e) => { if (e.key === 'ArrowDown' && folders.length) { e.preventDefault(); if (selFolder < 0) selectFolder(0); $('folders').focus(); } });
 
 (window as any).recv = (m: any) => {
   if (m.t === 'loading') {
@@ -482,22 +734,26 @@ q.addEventListener('keydown', (e) => { if (e.key === 'ArrowDown' && folders.leng
     const n = m.n;
     total = n;
     if (n) $('warn').classList.add('hide');
-    setStatus(() => t('loaded', { n }));
+    idxKind = m.cached ? 'cached' : m.stale ? 'stale' : '';
+    if (!n) showNoRoot();
+    else setStatus(() => t('loaded', { n }) + idxSuffix());
+    doSearch();
+    send({ cmd: 'getSettings' });
   } else if (m.t === 'folders') {
+    const keep = folders[selFolder]?.path;
     folders = m.items;
-    selFolder = -1;
+    const at = keep ? folders.findIndex((f) => f.path === keep) : -1;
+    selFolder = at;
     renderFolders();
-    const n = folders.length;
-    setStatus(() => t('count', { n }));
-    if (folders.length && document.body.classList.contains('compact')) {
-      document.body.classList.remove('compact');
-      fitWindow();
-    }
-    if (folders.length) { selectFolder(0); $('folders').focus(); } else { resetFiles(); q.focus(); q.select(); }
+    if (at < 0 && keep) resetFiles();
+    if (folders.length === 1 && selFolder !== 0) selectFolder(0);
+    const n = m.total as number;
+    const capped = n > folders.length;
+    if (total) setStatus(() => t('count', { n }) + (capped ? t('capped') : '') + idxSuffix());
   } else if (m.t === 'files' && m.seq === seq) {
     files.push(...m.items);
     renderFiles();
-    if (!selFile && ordered.length && !browsing) pick(ordered[0]);
+    if (!selFile && !selDir && ordered.length && !browsing) pick(ordered[0]);
   } else if (m.t === 'filesDone' && m.seq === seq) {
     const n = files.length;
     const capped = !!m.capped;
@@ -515,9 +771,9 @@ $('mq').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.isComposing) {
     e.preventDefault();
     searchFiles($<HTMLInputElement>('mq').value.trim());
-  } else if (e.key === 'ArrowDown' && ordered.length) {
+  } else if (e.key === 'ArrowDown' && rowsView.length) {
     e.preventDefault();
-    if (!selFile) pick(ordered[0]);
+    if (curIndex() < 0) selectRow(rowsView[0]);
     $('files').focus();
   }
   else if (e.key === 'ArrowUp' || e.key === 'Escape') { e.preventDefault(); $('folders').focus(); }
@@ -528,8 +784,11 @@ $('mq').addEventListener('keydown', (e) => {
 });
 $('files').addEventListener('keydown', (e) => {
   if (e.key === 'ArrowDown') { e.preventDefault(); moveFile(1); }
-  else if (e.key === 'ArrowUp') { e.preventDefault(); if (!selFile || (ordered[0] && ordered[0].p === selFile)) $('mq').focus(); else moveFile(-1); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); if (curIndex() <= 0) $('mq').focus(); else moveFile(-1); }
   else if (e.key === 'Enter' && selFile) { e.preventDefault(); send({ cmd: 'openfile', path: selFile }); }
+  else if (e.key === 'Enter' && selDir) { e.preventDefault(); toggleDir(); }
+  else if (e.key === 'ArrowRight' && selDir) { e.preventDefault(); toggleDir(true); }
+  else if (e.key === 'ArrowLeft' && selDir && toggleDir(false)) e.preventDefault();
   else if (e.key === 'ArrowLeft' || e.key === 'Escape') { e.preventDefault(); $('folders').focus(); }
 });
 

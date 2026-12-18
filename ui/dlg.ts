@@ -18,7 +18,15 @@ function renderRoots() {
     en.type = 'checkbox';
     en.checked = r.enabled;
     en.title = t('enabledTip');
-    en.onchange = () => (r.enabled = en.checked);
+    const wn = document.createElement('div');
+    wn.className = 'wn';
+    wn.textContent = t('pathWarn');
+    const sync = () => {
+      const bad = !r.exists && r.enabled;
+      row.classList.toggle('miss', !r.exists);
+      wn.classList.toggle('hide', !bad);
+    };
+    en.onchange = () => { r.enabled = en.checked; sync(); };
     const nm = document.createElement('input');
     nm.type = 'text';
     nm.value = r.name;
@@ -30,7 +38,10 @@ function renderRoots() {
     pt.value = r.path;
     pt.placeholder = t('pathPh');
     pt.title = r.exists ? '' : t('missing');
-    pt.oninput = () => { r.path = pt.value; r.exists = true; row.classList.remove('miss'); };
+    pt.oninput = () => { r.path = pt.value; r.exists = true; sync(); };
+    const pc = document.createElement('div');
+    pc.className = 'pc';
+    pc.append(pt, wn);
     const br = document.createElement('button');
     br.className = 'btn';
     br.textContent = t('browse');
@@ -44,8 +55,9 @@ function renderRoots() {
     del.textContent = '✕';
     del.title = t('remove');
     del.onclick = () => { setRoots.splice(i, 1); renderRoots(); };
-    row.append(en, nm, pt, br, kind, del);
+    row.append(en, nm, pc, br, kind, del);
     box.append(row);
+    sync();
   });
 }
 

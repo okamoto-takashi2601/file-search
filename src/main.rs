@@ -14,7 +14,9 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows};
 use tao::window::{Icon, WindowBuilder};
 use windows_sys::Win32::Globalization::{LCMapStringEx, LCMAP_FULLWIDTH, LCMAP_LOWERCASE};
+use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
 use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
+use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -27,6 +29,8 @@ const DLG_JS: &str = include_str!("../ui/dlg.js");
 const SETTINGS_HTML: &str = include_str!("../ui/settings.html");
 const MANUAL_HTML: &str = include_str!("../ui/manual.html");
 const MAX_FILES: usize = 1000;
+const MAX_FOLDERS: usize = 10000;
+const BROWSE_TTL: Duration = Duration::from_secs(180);
 const COMPACT_WIDTH: f64 = 340.0;
 const DRAG_ICON: &[u8] = include_bytes!("../assets/drag.png");
 const REPO: &str = "okamoto-takashi2601/file-search";
@@ -59,6 +63,7 @@ enum UserEvent {
     OpenDlg(String),
     CloseDlg,
     Quit,
+    Focus,
 }
 
 struct Shared {
@@ -68,6 +73,7 @@ struct Shared {
     lang: Mutex<String>,
     update: Mutex<Option<Update>>,
     checked: AtomicBool,
+    browse: Mutex<std::collections::HashMap<String, (Instant, Vec<Value>, bool)>>,
 }
 
 struct Update {
@@ -249,13 +255,89 @@ fn scan(roots: &[Root]) -> Vec<Entry> {
     out
 }
 
+fn roots_sig(roots: &[Root]) -> String {
+    roots
+        .iter()
+        .filter(|r| r.enabled)
+        .map(|r| format!("{}|{}|{}", r.name, r.path, r.kind))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn cache_file() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("plan-search").join("index.json"))
+}
+
+fn load_cache(sig: &str) -> Option<Vec<Entry>> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(cache_file()?).ok()?).ok()?;
+    if v["sig"].as_str()? != sig {
+        return None;
+    }
+    v["entries"]
+        .as_array()?
+        .iter()
+        .map(|e| {
+            let name = e["n"].as_str()?.to_string();
+            Some(Entry {
+                tag: e["t"].as_str()?.to_string(),
+                norm: normalize(&name),
+                name,
+                path: e["p"].as_str()?.to_string(),
+                color: e["c"].as_u64()? as usize,
+                file: e["f"].as_array().and_then(|a| Some((a.first()?.as_u64()?, a.get(1)?.as_u64()?))),
+            })
+        })
+        .collect()
+}
+
+fn save_cache(sig: &str, es: &[Entry]) {
+    let Some(f) = cache_file() else { return };
+    if let Some(dir) = f.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let entries: Vec<Value> = es
+        .iter()
+        .map(|e| json!({"t": e.tag, "n": e.name, "p": e.path, "c": e.color, "f": e.file.map(|(s, m)| json!([s, m]))}))
+        .collect();
+    let _ = std::fs::write(f, json!({"sig": sig, "entries": entries}).to_string());
+}
+
+fn pos_file() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("plan-search").join("window.json"))
+}
+
+fn load_pos() -> Option<(i32, i32)> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(pos_file()?).ok()?).ok()?;
+    Some((v["x"].as_i64()? as i32, v["y"].as_i64()? as i32))
+}
+
+fn save_pos(x: i32, y: i32) {
+    if let Some(f) = pos_file() {
+        let _ = std::fs::write(f, json!({"x": x, "y": y}).to_string());
+    }
+}
+
 fn start_scan(sh: &Arc<Shared>, proxy: &EventLoopProxy<UserEvent>) {
     *sh.entries.lock().unwrap() = None;
     js(proxy, json!({"t": "loading"}));
     let (sh, proxy) = (sh.clone(), proxy.clone());
     std::thread::spawn(move || {
         let roots = sh.roots.lock().unwrap().clone();
+        let sig = roots_sig(&roots);
+        let mut had_cache = false;
+        if let Some(es) = load_cache(&sig) {
+            let n = es.len();
+            *sh.entries.lock().unwrap() = Some(es);
+            had_cache = n > 0;
+            js(&proxy, json!({"t": "ready", "n": n, "cached": true}));
+        }
         let es = scan(&roots);
+        if es.is_empty() && had_cache {
+            let n = sh.entries.lock().unwrap().as_ref().map_or(0, |e| e.len());
+            js(&proxy, json!({"t": "ready", "n": n, "stale": true}));
+            return;
+        }
+        save_cache(&sig, &es);
         let n = es.len();
         *sh.entries.lock().unwrap() = Some(es);
         js(&proxy, json!({"t": "ready", "n": n}));
@@ -368,6 +450,17 @@ fn js(proxy: &EventLoopProxy<UserEvent>, v: Value) {
 fn find_files(sh: Arc<Shared>, proxy: EventLoopProxy<UserEvent>, seq: u64, dir: String, q: String) {
     let toks = tokens(&q);
     let root = PathBuf::from(&dir);
+    if toks.is_empty() {
+        let hit = sh.browse.lock().unwrap().get(&dir).filter(|(t, _, _)| t.elapsed() < BROWSE_TTL).map(|(_, v, c)| (v.clone(), *c));
+        if let Some((items, capped)) = hit {
+            if sh.find_seq.load(Ordering::Relaxed) == seq {
+                js(&proxy, json!({"t": "files", "seq": seq, "items": items}));
+                js(&proxy, json!({"t": "filesDone", "seq": seq, "capped": capped}));
+            }
+            return;
+        }
+    }
+    let mut all: Vec<Value> = Vec::new();
     let mut stack = vec![root.clone()];
     let mut batch: Vec<Value> = Vec::new();
     let mut total = 0usize;
@@ -394,7 +487,11 @@ fn find_files(sh: Arc<Shared>, proxy: EventLoopProxy<UserEvent>, seq: u64, dir: 
                         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                         .map_or(0, |d| d.as_secs());
                     let r = p.strip_prefix(&root).unwrap_or(&p).to_string_lossy().into_owned();
-                    batch.push(json!({"p": p.to_string_lossy(), "r": r, "s": size, "m": mtime}));
+                    let item = json!({"p": p.to_string_lossy(), "r": r, "s": size, "m": mtime});
+                    if toks.is_empty() {
+                        all.push(item.clone());
+                    }
+                    batch.push(item);
                     total += 1;
                     if total >= MAX_FILES {
                         capped = true;
@@ -411,6 +508,15 @@ fn find_files(sh: Arc<Shared>, proxy: EventLoopProxy<UserEvent>, seq: u64, dir: 
     if !batch.is_empty() {
         js(&proxy, json!({"t": "files", "seq": seq, "items": batch}));
     }
+    if toks.is_empty() && sh.find_seq.load(Ordering::Relaxed) == seq {
+        let mut cache = sh.browse.lock().unwrap();
+        if cache.len() >= 20 {
+            if let Some(old) = cache.iter().min_by_key(|(_, v)| v.0).map(|(k, _)| k.clone()) {
+                cache.remove(&old);
+            }
+        }
+        cache.insert(dir, (Instant::now(), all, capped));
+    }
     js(&proxy, json!({"t": "filesDone", "seq": seq, "capped": capped}));
 }
 
@@ -421,15 +527,21 @@ fn handle_ipc(sh: &Arc<Shared>, proxy: &EventLoopProxy<UserEvent>, dlg: bool, bo
         "search" => {
             let toks = tokens(&s("q"));
             let guard = sh.entries.lock().unwrap();
-            let items: Vec<Value> = match (&*guard, toks.is_empty()) {
-                (Some(es), false) => es
-                    .iter()
-                    .filter(|e| toks.iter().all(|t| e.norm.contains(t.as_str())))
-                    .map(|e| json!({"tag": e.tag, "name": e.name, "path": e.path, "c": e.color, "file": e.file.map(|(s, m)| json!([s, m]))}))
-                    .collect(),
-                _ => Vec::new(),
+            let mut hits: Vec<&Entry> = match &*guard {
+                Some(es) => es.iter().filter(|e| toks.iter().all(|t| e.norm.contains(t.as_str()))).collect(),
+                None => Vec::new(),
             };
-            js(proxy, json!({"t": "folders", "items": items}));
+            let top: Vec<&str> = m["top"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
+            if !top.is_empty() {
+                hits.sort_by_key(|e| top.iter().position(|p| *p == e.path).unwrap_or(usize::MAX));
+            }
+            let total = hits.len();
+            let items: Vec<Value> = hits
+                .into_iter()
+                .take(MAX_FOLDERS)
+                .map(|e| json!({"tag": e.tag, "name": e.name, "path": e.path, "c": e.color, "file": e.file.map(|(s, m)| json!([s, m]))}))
+                .collect();
+            js(proxy, json!({"t": "folders", "items": items, "total": total}));
         }
         "open" => {
             let p = s("path");
@@ -465,6 +577,10 @@ fn handle_ipc(sh: &Arc<Shared>, proxy: &EventLoopProxy<UserEvent>, dlg: bool, bo
             }
         }
         "cancel" => sh.find_seq.store(u64::MAX, Ordering::Relaxed),
+        "rescan" => {
+            sh.browse.lock().unwrap().clear();
+            start_scan(sh, proxy);
+        }
         "getSettings" => {
             let roots = sh.roots.lock().unwrap().clone();
             reply(proxy, dlg, json!({"t": "settings", "roots": roots_to_json(&roots), "version": env!("CARGO_PKG_VERSION")}));
@@ -853,9 +969,34 @@ fn build_view(ctx: &mut WebContext, window: &tao::window::Window, sh: &Arc<Share
         .unwrap()
 }
 
+fn single_instance(proxy: EventLoopProxy<UserEvent>) -> bool {
+    let key = std::env::var("LOCALAPPDATA").unwrap_or_default().bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
+    let mname = w(&format!("Local\\FileSearch-{key:08x}"));
+    let ename = w(&format!("Local\\FileSearch-evt-{key:08x}"));
+    unsafe {
+        CreateMutexW(null(), 0, mname.as_ptr());
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let e = OpenEventW(EVENT_MODIFY_STATE, 0, ename.as_ptr());
+            if !e.is_null() {
+                SetEvent(e);
+            }
+            return false;
+        }
+        let e = CreateEventW(null(), 0, 0, ename.as_ptr()) as usize;
+        std::thread::spawn(move || loop {
+            WaitForSingleObject(e as _, INFINITE);
+            let _ = proxy.send_event(UserEvent::Focus);
+        });
+    }
+    true
+}
+
 fn main() {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+    if !single_instance(proxy.clone()) {
+        return;
+    }
 
     let (mon_w, mon_h, scale) = event_loop.primary_monitor().map_or((1600.0, 900.0, 1.0), |m| {
         (m.size().width as f64 / m.scale_factor(), m.size().height as f64 / m.scale_factor(), m.scale_factor())
@@ -863,15 +1004,24 @@ fn main() {
     let height = (mon_h - 120.0 / scale.max(1.0)).max(600.0);
     let width = (mon_w - 20.0).clamp(900.0, 1500.0);
     let window = WindowBuilder::new()
-        .with_title("検索画面")
+        .with_title("検索画面 - okadev")
         .with_window_icon(Icon::from_resource(1, None).ok())
         .with_inner_size(LogicalSize::new(COMPACT_WIDTH, height))
         .with_position(LogicalPosition::new(0.0, 0.0))
         .build(&event_loop)
         .unwrap();
+    if let Some((x, y)) = load_pos() {
+        let visible = window.available_monitors().any(|m| {
+            let (p, sz) = (m.position(), m.size());
+            x + 60 >= p.x && x + 60 < p.x + sz.width as i32 && y >= p.y && y + 60 < p.y + sz.height as i32
+        });
+        if visible {
+            window.set_outer_position(PhysicalPosition::new(x, y));
+        }
+    }
 
     let (roots, lang) = load_settings();
-    let sh = Arc::new(Shared { entries: Mutex::new(None), find_seq: AtomicU64::new(0), roots: Mutex::new(roots), lang: Mutex::new(lang), update: Mutex::new(None), checked: AtomicBool::new(false) });
+    let sh = Arc::new(Shared { entries: Mutex::new(None), find_seq: AtomicU64::new(0), roots: Mutex::new(roots), lang: Mutex::new(lang), update: Mutex::new(None), checked: AtomicBool::new(false), browse: Mutex::new(Default::default()) });
     start_scan(&sh, &proxy);
 
     let data_dir = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("plan-search"));
@@ -934,6 +1084,11 @@ fn main() {
                 }
             }
             Event::UserEvent(UserEvent::Quit) => *flow = ControlFlow::Exit,
+            Event::UserEvent(UserEvent::Focus) => {
+                let w = dlg.as_ref().map_or(&window, |(w, _)| w);
+                w.set_minimized(false);
+                w.set_focus();
+            }
             Event::UserEvent(UserEvent::CloseDlg) => {
                 if dlg.is_some() {
                     unsafe { EnableWindow(window.hwnd() as _, 1) };
@@ -959,6 +1114,9 @@ fn main() {
                     dlg = None;
                     window.set_focus();
                 } else {
+                    if let Ok(p) = window.outer_position() {
+                        save_pos(p.x, p.y);
+                    }
                     *flow = ControlFlow::Exit;
                 }
             }
